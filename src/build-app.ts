@@ -1,0 +1,678 @@
+import rateLimit from "@fastify/rate-limit";
+import Fastify, { type FastifyInstance, type FastifyReply, type FastifyRequest } from "fastify";
+import { z, ZodError } from "zod";
+import { advancedVerificationReport, diagnosticsReport, preflightReport, quickScan } from "./checks.js";
+import { realPaymentsActive, type AppConfig, satsToMsat } from "./config.js";
+import { TtlCache } from "./cache.js";
+import { classifyActor, experimentCatalog, summarizeExperiments } from "./experiments.js";
+import { newId, sha256Hex } from "./ids.js";
+import { publicHttpsBase } from "./public-url.js";
+import type { Store } from "./db/types.js";
+import { EXTENSIONS } from "./extensions.js";
+import { containsWalletSecret, HttpError, problem, ProviderDisabledError, SsrfError } from "./http/errors.js";
+import {
+  challengeResponse,
+  createLabRun,
+  finishLabRun,
+  handleScenario,
+  hashRequestBody,
+  invoiceStatus,
+  settleMockInvoice,
+  verifyPresentedForService,
+  type LabServices,
+} from "./lab/engine.js";
+import { createMcpHandler, type McpRuntime } from "./mcp/http.js";
+import { DisabledPaymentAdapter } from "./payments/disabled-providers.js";
+import { assertReceiveOnly, NwcProvider, type NwcWalletInfo } from "./payments/nwc.js";
+import type { ReceiveOnlyNwc } from "./payments/nwc-client.js";
+import { MockProvider, type PaymentProvider } from "./payments/provider.js";
+import { parseAuthorizationHeader, parsePaymentSignatureHeader } from "./payments/x402.js";
+import { openApiDocument } from "./openapi.js";
+import { publicJwk, publicKeyHex, publicKeyOf, signDocument, signingKid, verifyDocument } from "./reports/signing.js";
+import { createSafeFetcher, type ChallengeFetcher } from "./scan/fetch.js";
+import { assertPublicHttpUrl } from "./scan/ssrf.js";
+import { isScenarioId, SCENARIOS } from "./simulator/scenarios.js";
+import { checkSelfReport, WALLET_REQUIREMENTS } from "./wallet/readiness.js";
+import { renderLanding } from "./web/landing.js";
+import { renderLlms } from "./web/llms.js";
+
+export type Runtime = { publicBaseUrl: string | null };
+
+export type BuildInput = {
+  config: AppConfig;
+  store: Store;
+  now?: () => Date;
+  fetcher?: ChallengeFetcher;
+  runtime?: Runtime;
+  mcpMaxSessions?: number;
+  nwc?: ReceiveOnlyNwc;
+  nwcInfo?: NwcWalletInfo;
+};
+
+const runBody = z.object({
+  spend_limit_msat: z.number().int().positive().max(100_000_000_000),
+  accepted_networks: z.array(z.string().regex(/^[A-Za-z0-9:._-]{1,64}$/)).min(1).max(8),
+  label: z.string().max(80).optional(),
+});
+
+const urlBody = z.object({
+  url: z.string().min(8).max(2048),
+});
+
+const payBody = z.object({
+  invoice: z.string().min(1).max(20_000),
+  run_id: z.string().max(80).optional(),
+  scenario: z.string().max(64).optional(),
+});
+
+export async function buildApp(input: BuildInput): Promise<FastifyInstance> {
+  const config = input.config;
+  const runtime = input.runtime ?? { publicBaseUrl: config.publicBaseUrl };
+  const now = input.now ?? (() => new Date());
+  const fetcher =
+    input.fetcher ?? createSafeFetcher({ timeoutMs: config.scanTimeoutMs, maxBytes: config.scanMaxBytes });
+  const services: LabServices = {
+    store: input.store,
+    macaroonRootKey: config.macaroonRootKey,
+    signingPrivateKey: config.signingPrivateKey,
+    now,
+  };
+  const publicKey = await publicKeyOf(config.signingPrivateKey);
+  const kid = signingKid(publicKey);
+  const real = realPaymentsActive(config);
+  const verifyCache = new TtlCache<Record<string, unknown>>(config.verifyCacheTtlSec * 1000);
+  async function recordUse(
+    request: FastifyRequest,
+    entry: { experiment: string; amountMsat: number; simulated: boolean; requestHash: string | null; paymentHash: string | null; cached: boolean },
+  ): Promise<void> {
+    const source = headerString(request.headers["x-tavern-client"]) ?? null;
+    await input.store.recordExperiment({
+      id: newId("exp"),
+      createdAt: now().toISOString(),
+      experiment: entry.experiment,
+      amountMsat: entry.amountMsat,
+      simulated: entry.simulated,
+      actor: classifyActor(source, entry.simulated, config.internalClients),
+      source,
+      requestHash: entry.requestHash,
+      paymentHash: entry.paymentHash,
+      cached: entry.cached,
+    });
+  }
+  if (real && (!input.nwc || !input.nwcInfo)) {
+    throw new Error("Real NWC mode requires a receive-only client that already passed the startup check.");
+  }
+  if (real && input.nwcInfo) assertReceiveOnly(input.nwcInfo.methods);
+  const nwcProvider = real && input.nwc && input.nwcInfo ? new NwcProvider(services, input.nwc, input.nwcInfo) : null;
+  if (nwcProvider) {
+    services.confirmSettlement = (invoice, preimage) => nwcProvider.confirmSettlement(invoice, preimage);
+  }
+  const provider: PaymentProvider = nwcProvider ?? new MockProvider(services);
+  const adapters = [
+    new DisabledPaymentAdapter("btcpay", config.reservedAdapters.btcpay),
+    new DisabledPaymentAdapter("phoenixd", config.reservedAdapters.phoenixd),
+  ];
+  const app = Fastify({
+    logger:
+      config.logLevel === "silent"
+        ? false
+        : {
+            level: config.logLevel,
+            redact: ["req.headers.authorization", 'req.headers["payment-signature"]', "preimage", "*.preimage", "nwcConnectionUri", "*.nwcConnectionUri"],
+          },
+    bodyLimit: 256 * 1024,
+  });
+
+  if (config.rateLimitEnabled) {
+    await app.register(rateLimit, {
+      global: false,
+      errorResponseBuilder: (_request, context: { statusCode: number }) =>
+        new HttpError(
+          context.statusCode,
+          "Rate limit exceeded",
+          context.statusCode === 403 ? "This address is temporarily blocked." : "Too many requests from this address.",
+        ),
+    });
+  }
+
+  app.setErrorHandler((error, request, reply) => {
+    if (error instanceof ZodError) {
+      const detail = error.issues.map((issue) => `${issue.path.join(".") || "body"}: ${issue.message}`).join("; ");
+      return reply.code(400).type("application/problem+json").send(problem(400, "Invalid request", detail));
+    }
+    if (error instanceof HttpError) {
+      return reply
+        .code(error.status)
+        .type("application/problem+json")
+        .send(problem(error.status, error.title, error.message, error.extra));
+    }
+    if (error instanceof SsrfError) {
+      return reply
+        .code(400)
+        .type("application/problem+json")
+        .send(problem(400, "URL blocked", error.message, { code: error.code }));
+    }
+    if (error instanceof ProviderDisabledError) {
+      return reply.code(503).type("application/problem+json").send(problem(503, "Payment provider disabled", error.message));
+    }
+    const statusCode = statusOf(error);
+    if (statusCode === 429) {
+      return reply.code(429).type("application/problem+json").send(problem(429, "Rate limit exceeded", "Too many requests."));
+    }
+    if (statusCode >= 400 && statusCode < 500) {
+      const detail = error instanceof Error ? error.message : "The request was rejected.";
+      return reply.code(statusCode).type("application/problem+json").send(problem(statusCode, "Bad request", detail));
+    }
+    request.log.error({ err: error }, "request failed");
+    return reply.code(500).type("application/problem+json").send(problem(500, "Internal error", "The request could not be completed."));
+  });
+
+  app.addHook("onRequest", async (request, reply) => {
+    if (!config.labDisabled) return;
+    if (discoveryAllowed(request.method, request.url)) return;
+    return reply
+      .code(503)
+      .type("application/problem+json")
+      .send(problem(503, "Lab disabled", "LAB_DISABLED is set. Simulator, scan, and paid routes are off."));
+  });
+
+  app.addHook("preHandler", async (request) => {
+    if (containsWalletSecret(request.body)) {
+      throw new HttpError(400, "Wallet secret rejected", "This service does not accept wallet seeds or private keys.");
+    }
+  });
+
+  const mcpRuntime: McpRuntime = {
+    config,
+    services,
+    fetcher,
+    baseUrl: () => currentBase(null, runtime, config),
+  };
+  const mcp = createMcpHandler(mcpRuntime, { maxSessions: input.mcpMaxSessions ?? 200 });
+  app.addHook("onClose", async () => {
+    await mcp.close();
+  });
+
+  app.get("/", async (request, reply) => {
+    const accept = request.headers.accept ?? "";
+    if (request.query && typeof request.query === "object" && "format" in request.query && request.query.format === "json") {
+      return jsonOverview(config);
+    }
+    if (accept.includes("application/json") && !accept.includes("text/html") && !accept.includes("*/*")) {
+      return jsonOverview(config);
+    }
+    return reply.type("text/html; charset=utf-8").send(renderLanding(config));
+  });
+
+  app.get("/llms.txt", async (_request, reply) => {
+    return reply
+      .header("cache-control", "public, max-age=300")
+      .header("access-control-allow-origin", "*")
+      .type("text/plain; charset=utf-8")
+      .send(renderLlms(config));
+  });
+
+  app.get("/openapi.json", async (_request, reply) => {
+    return reply
+      .header("cache-control", "public, max-age=300")
+      .header("access-control-allow-origin", "*")
+      .send(openApiDocument(config));
+  });
+
+  app.get("/robots.txt", async (_request, reply) => {
+    return reply.type("text/plain; charset=utf-8").send(
+      ["User-agent: *", "Allow: /", "Allow: /llms.txt", "Allow: /openapi.json", "Disallow: /v1/lab/", "Disallow: /v1/mock/", "Disallow: /mcp"].join("\n"),
+    );
+  });
+
+  app.get("/status", async () => statusBody(config, adapters, input.nwcInfo));
+  app.get("/health", async () => statusBody(config, adapters, input.nwcInfo));
+
+  app.get("/v1/signing-key", async (_request, reply) => {
+    return reply.header("access-control-allow-origin", "*").send(keyBody(publicKey, kid));
+  });
+
+  app.get("/.well-known/jwks.json", async (_request, reply) => {
+    return reply.header("access-control-allow-origin", "*").header("cache-control", "public, max-age=300").send({
+      keys: [publicJwk(publicKey, kid)],
+    });
+  });
+
+  app.post("/v1/reports/verify", async (request) => {
+    if (!request.body || typeof request.body !== "object") {
+      throw new HttpError(400, "Invalid request", "Send the signed report as JSON.");
+    }
+    const result = await verifyDocument(request.body as Record<string, unknown>, publicKey);
+    return { valid: result.valid, reason: result.reason };
+  });
+
+  app.get("/v1/wallet/readiness", async () => ({
+    self_reported_check: "/v1/wallet/check",
+    disclaimer: "This list is what a payment client needs to support. It does not connect to a wallet.",
+    requirements: WALLET_REQUIREMENTS,
+  }));
+
+  app.post("/v1/wallet/check", async (request) => {
+    const flags: Record<string, boolean> = {};
+    if (request.body && typeof request.body === "object" && !Array.isArray(request.body)) {
+      for (const [key, value] of Object.entries(request.body as Record<string, unknown>)) {
+        if (typeof value === "boolean") flags[key] = value;
+      }
+    }
+    return checkSelfReport(flags);
+  });
+
+  app.get("/v1/lab/scenarios", async () => ({
+    simulated_funds: true,
+    scenarios: SCENARIOS,
+  }));
+
+  app.post("/v1/scan", limit(config), async (request) => {
+    const body = parseBody(urlBody, request.body);
+    return quickScan(fetcher, body.url, now());
+  });
+
+  app.post("/v1/lab/runs", limit(config, config.runRateLimitMax), async (request, reply) => {
+    const body = parseBody(runBody, request.body);
+    const created = await createLabRun(
+      services,
+      {
+        spendLimitMsat: body.spend_limit_msat,
+        acceptedNetworks: body.accepted_networks,
+        label: body.label ?? null,
+      },
+      currentBase(request, runtime, config),
+    );
+    return reply.code(201).send(created);
+  });
+
+  app.post("/v1/lab/runs/:runId/finish", limit(config, config.runRateLimitMax), async (request) => {
+    const { runId } = parseParams(request.params);
+    const report = await finishLabRun(services, runId);
+    await recordUse(request, { experiment: "failure_simulator", amountMsat: 0, simulated: true, requestHash: null, paymentHash: null, cached: false });
+    return report;
+  });
+
+  app.get("/v1/lab/runs/:runId/report", async (request) => {
+    const { runId } = parseParams(request.params);
+    const report = await input.store.getReport(runId);
+    if (!report) throw new HttpError(404, "Report not ready", "Finish the run before requesting the report.");
+    return JSON.parse(report) as unknown;
+  });
+
+  app.get("/v1/lab/runs/:runId/invoices/:paymentHash", limit(config, config.runRateLimitMax), async (request) => {
+    const params = z.object({ runId: z.string().min(1), paymentHash: z.string().regex(/^[0-9a-f]{64}$/) }).parse(request.params);
+    return invoiceStatus(services, params.runId, params.paymentHash);
+  });
+
+  app.get("/v1/lab/runs/:runId/s/:scenario", limit(config, config.runRateLimitMax), async (request, reply) => {
+    return scenarioReply(services, config, runtime, request, reply, "initial");
+  });
+
+  app.get("/v1/lab/runs/:runId/s/:scenario/reuse", limit(config, config.runRateLimitMax), async (request, reply) => {
+    return scenarioReply(services, config, runtime, request, reply, "reuse");
+  });
+
+  app.post("/v1/mock/pay", limit(config, config.runRateLimitMax), async (request) => {
+    const body = parseBody(payBody, request.body);
+    const scenario = body.scenario && isScenarioId(body.scenario) ? body.scenario : undefined;
+    return settleMockInvoice(services, {
+      invoice: body.invoice,
+      ...(body.run_id ? { runId: body.run_id } : {}),
+      ...(scenario ? { scenario } : {}),
+    });
+  });
+
+  app.post("/v1/diagnostics", limit(config), async (request, reply) => {
+    const body = parseBody(urlBody, request.body);
+    assertPublicHttpUrl(body.url);
+    const paid = await takePayment(provider, services, config, runtime, request, reply, "diagnostics", config.prices.deepDiagnosticsSats, body);
+    if (!paid) return;
+    await recordUse(request, {
+      experiment: "deep_diagnostics",
+      amountMsat: paid.amountMsat,
+      simulated: !real,
+      requestHash: hashRequestBody(body),
+      paymentHash: paid.paymentHash,
+      cached: false,
+    });
+    return diagnosticsReport(fetcher, body.url, { paymentHash: paid.paymentHash, amountMsat: paid.amountMsat, simulated: !real }, config.signingPrivateKey, now());
+  });
+
+  app.post("/v1/vet", limit(config), async (request) => {
+    const body = parseBody(urlBody, request.body);
+    assertPublicHttpUrl(body.url);
+    if (config.prices.preflightSats !== 0) {
+      throw new HttpError(500, "Price configuration", "The free preflight price is not zero. Set PRICE_PREFLIGHT_SATS=0.");
+    }
+    const report = await preflightReport(fetcher, body.url, now());
+    await recordUse(request, { experiment: "preflight", amountMsat: 0, simulated: false, requestHash: hashRequestBody(body), paymentHash: null, cached: false });
+    return report;
+  });
+
+  app.post("/v1/verify", limit(config), async (request, reply) => {
+    const body = parseBody(urlBody, request.body);
+    assertPublicHttpUrl(body.url);
+    const requestHash = hashRequestBody({ url: body.url, tier: "advanced" });
+    const cached = verifyCache.get(requestHash, now().getTime());
+    if (cached) {
+      await recordUse(request, { experiment: "advanced_verification", amountMsat: 0, simulated: false, requestHash, paymentHash: null, cached: true });
+      return { cached: true, charged: false, report: cached };
+    }
+    const paid = await takePayment(provider, services, config, runtime, request, reply, "advanced_verification", config.prices.advancedSats, body);
+    if (!paid) return;
+    const prior = (await input.store.listExperiments()).filter((row) => row.requestHash === requestHash).length;
+    const report = await advancedVerificationReport(
+      fetcher,
+      body.url,
+      { paymentHash: paid.paymentHash, amountMsat: paid.amountMsat, simulated: !real },
+      prior,
+      config.signingPrivateKey,
+      now(),
+    );
+    verifyCache.set(requestHash, report, now().getTime());
+    await recordUse(request, {
+      experiment: "advanced_verification",
+      amountMsat: paid.amountMsat,
+      simulated: !real,
+      requestHash,
+      paymentHash: paid.paymentHash,
+      cached: false,
+    });
+    return { cached: false, charged: true, report };
+  });
+
+  app.post("/v1/regression", limit(config), async (request, reply) => {
+    const body = parseBody(z.object({ run_id: z.string().min(4).max(80) }), request.body);
+    const existing = await input.store.getReport(body.run_id);
+    if (!existing) throw new HttpError(404, "Report not ready", "Finish the lab run before requesting a regression report.");
+    const requestHash = hashRequestBody({ run_id: body.run_id, tier: "regression" });
+    const cached = verifyCache.get(requestHash, now().getTime());
+    if (cached) return { cached: true, charged: false, report: cached };
+    const paid = await takePayment(provider, services, config, runtime, request, reply, "regression_report", config.prices.regressionSats, body);
+    if (!paid) return;
+    const report = await signDocument(
+      {
+        report_type: "agent-tavern.regression.v1",
+        simulated_payment: !real,
+        real_funds: real,
+        price_msat: paid.amountMsat,
+        payment_hash: paid.paymentHash,
+        run_id: body.run_id,
+        readiness_report_sha256: sha256Hex(existing),
+        disclaimer: "A signed copy of one finished lab run. It is not a certification of a merchant or a wallet.",
+      },
+      config.signingPrivateKey,
+    );
+    verifyCache.set(requestHash, report, now().getTime());
+    await recordUse(request, {
+      experiment: "regression_report",
+      amountMsat: paid.amountMsat,
+      simulated: !real,
+      requestHash,
+      paymentHash: paid.paymentHash,
+      cached: false,
+    });
+    return { cached: false, charged: true, report };
+  });
+
+  app.post("/v1/live-test", limit(config), async (request, reply) => {
+    const body = request.body ?? {};
+    const paid = await takePayment(provider, services, config, runtime, request, reply, "live_test", config.prices.liveTestSats, body);
+    if (!paid) return;
+    await recordUse(request, {
+      experiment: "live_test",
+      amountMsat: paid.amountMsat,
+      simulated: !real,
+      requestHash: hashRequestBody(body),
+      paymentHash: paid.paymentHash,
+      cached: false,
+    });
+    return signDocument(
+      {
+        report_type: "agent-tavern.live-test.v1",
+        provider: provider.id,
+        simulated: !real,
+        real_funds: real,
+        payment_hash: paid.paymentHash,
+        amount_msat: paid.amountMsat,
+        preimage_verified: true,
+        network: real ? (input.nwcInfo?.network ?? "nwc") : "mock",
+        note: real
+          ? "Settlement was confirmed with lookup_invoice on the owner's receive-only NWC wallet. The server did not spend."
+          : "Settlement was simulated by the mock provider. No Lightning payment occurred.",
+      },
+      config.signingPrivateKey,
+    );
+  });
+
+  app.get("/v1/experiments", async () => ({
+    catalog: experimentCatalog(config),
+    totals: summarizeExperiments(await input.store.listExperiments()),
+    payments_disabled: config.paymentsDisabled,
+    real_payments: real,
+  }));
+
+  app.get("/v1/monitoring", async () => ({
+    experiment: "monitoring",
+    running: false,
+    price_sats_per_month: config.prices.monitoringSatsPerMonth,
+    detail: "No monitor is running in this build. The price is an experiment record, not an active subscription.",
+  }));
+
+  app.post("/v1/contributions", async () => ({
+    accepted: false,
+    voluntary: true,
+    detail: "This build does not accept a voluntary payment. A tip would not change a report, a score, or access.",
+  }));
+
+  app.post("/v1/compatibility", limit(config), async (request) => {
+    const body = parseBody(urlBody, request.body);
+    assertPublicHttpUrl(body.url);
+    const report = await preflightReport(fetcher, body.url, now());
+    await recordUse(request, {
+      experiment: "merchant_compatibility",
+      amountMsat: 0,
+      simulated: false,
+      requestHash: hashRequestBody(body),
+      paymentHash: null,
+      cached: false,
+    });
+    return {
+      ...report,
+      report_type: "agent-tavern.compatibility.v1",
+      experiment_record: true,
+      not_a_certification: true,
+      disclaimer: "An experiment record of observable request properties. It is not a compatibility certificate and it does not say the operator is trustworthy.",
+    };
+  });
+
+  const mcpRoute = async (request: FastifyRequest, reply: FastifyReply): Promise<void> => {
+    await mcp.handle(request, reply);
+  };
+  app.post("/mcp", limit(config), mcpRoute);
+  app.get("/mcp", limit(config), mcpRoute);
+  app.delete("/mcp", limit(config), mcpRoute);
+
+  return app;
+}
+
+function limit(config: AppConfig, max = config.scanRateLimitMax): { config?: { rateLimit: { max: number; timeWindow: number } } } {
+  if (!config.rateLimitEnabled) return {};
+  return { config: { rateLimit: { max, timeWindow: config.scanRateLimitWindowMs } } };
+}
+
+function parseBody<T>(schema: z.ZodType<T>, body: unknown): T {
+  const parsed = schema.safeParse(body);
+  if (!parsed.success) {
+    const detail = parsed.error.issues.map((issue) => `${issue.path.join(".") || "body"}: ${issue.message}`).join("; ");
+    throw new HttpError(400, "Invalid request", detail);
+  }
+  return parsed.data;
+}
+
+function parseParams(params: unknown): { runId: string } {
+  const parsed = z.object({ runId: z.string().min(1).max(80) }).safeParse(params);
+  if (!parsed.success) throw new HttpError(400, "Invalid request", "run_id is missing.");
+  return parsed.data;
+}
+
+async function scenarioReply(
+  services: LabServices,
+  config: AppConfig,
+  runtime: Runtime,
+  request: FastifyRequest,
+  reply: FastifyReply,
+  step: "initial" | "reuse",
+): Promise<FastifyReply> {
+  const params = z.object({ runId: z.string().min(1), scenario: z.string() }).parse(request.params);
+  if (!isScenarioId(params.scenario)) throw new HttpError(404, "Unknown scenario", "That scenario id is not part of the lab.");
+  const base = currentBase(request, runtime, config);
+  const primary = `${base}/v1/lab/runs/${params.runId}/s/${params.scenario}`;
+  const requestUrl = step === "reuse" ? `${primary}/reuse` : primary;
+  const result = await handleScenario(services, {
+    runId: params.runId,
+    scenario: params.scenario,
+    step,
+    requestUrl,
+    baseUrl: base,
+    authorization: headerString(request.headers.authorization),
+    paymentSignature: headerString(request.headers["payment-signature"]),
+  });
+  reply.code(result.status);
+  for (const [key, value] of Object.entries(result.headers)) reply.header(key, value);
+  return reply.send(result.body);
+}
+
+async function takePayment(
+  provider: PaymentProvider,
+  services: LabServices,
+  config: AppConfig,
+  runtime: Runtime,
+  request: FastifyRequest,
+  reply: FastifyReply,
+  service: string,
+  amountSats: number,
+  body: unknown,
+): Promise<{ paymentHash: string; amountMsat: number } | null> {
+  if (config.paymentsDisabled) {
+    throw new HttpError(503, "Payments disabled", "PAYMENTS_DISABLED is set. Paid routes are off. Free routes stay available.");
+  }
+  if (config.paymentProvider === "btcpay" || config.paymentProvider === "phoenixd") {
+    throw new HttpError(
+      503,
+      "Payment provider disabled",
+      `PAYMENT_PROVIDER=${config.paymentProvider} is still a stub. Paid checks run on mock, or on NWC when PAYMENT_PROVIDER=nwc and REAL_PAYMENTS_ENABLED=true.`,
+    );
+  }
+  const base = currentBase(request, runtime, config);
+  const requestHash = hashRequestBody(body);
+  const presented =
+    parseAuthorizationHeader(headerString(request.headers.authorization)) ??
+    parsePaymentSignatureHeader(headerString(request.headers["payment-signature"]));
+  const simulated = provider.id !== "nwc";
+  if (!presented) {
+    const invoice = await provider.createInvoice({
+      service,
+      amountMsat: satsToMsat(amountSats),
+      requestHash,
+      baseUrl: base,
+      description: simulated ? `Agent Payment Assurance ${service} (lnmock1 test invoice)` : `Agent Payment Assurance ${service}`,
+    });
+    const challenge = challengeResponse(invoice, base, null, {
+      simulated,
+      ...(provider instanceof NwcProvider ? { payTo: provider.info.pubkey } : {}),
+    });
+    reply.code(challenge.status);
+    for (const [key, value] of Object.entries(challenge.headers)) reply.header(key, value);
+    await reply.send(challenge.body);
+    return null;
+  }
+  const invoice = await verifyPresentedForService(services, presented, { service, requestHash });
+  return { paymentHash: invoice.paymentHash, amountMsat: invoice.amountMsat };
+}
+
+function currentBase(_request: FastifyRequest | null, runtime: Runtime, config: AppConfig): string {
+  if (runtime.publicBaseUrl) return runtime.publicBaseUrl.replace(/\/$/, "");
+  if (config.publicBaseUrl) return config.publicBaseUrl.replace(/\/$/, "");
+  return "";
+}
+
+function headerString(value: string | string[] | undefined): string | undefined {
+  if (Array.isArray(value)) return value[0];
+  return value;
+}
+
+function statusOf(error: unknown): number {
+  if (typeof error === "object" && error && "statusCode" in error && typeof error.statusCode === "number") {
+    return error.statusCode;
+  }
+  return 500;
+}
+
+function discoveryAllowed(method: string, url: string): boolean {
+  const path = url.split("?")[0] ?? url;
+  if (method === "GET" && (path === "/" || path === "/llms.txt" || path === "/openapi.json" || path === "/robots.txt")) return true;
+  if (method === "GET" && (path === "/status" || path === "/health" || path === "/v1/signing-key" || path === "/.well-known/jwks.json")) {
+    return true;
+  }
+  if (method === "GET" && path === "/v1/wallet/readiness") return true;
+  if (method === "GET" && path === "/v1/lab/scenarios") return true;
+  if (method === "POST" && path === "/v1/reports/verify") return true;
+  if (method === "GET" && /^\/v1\/lab\/runs\/[^/]+\/report$/.test(path)) return true;
+  return false;
+}
+
+function jsonOverview(config: AppConfig): Record<string, unknown> {
+  return {
+    name: "Agent Payment Assurance",
+    version: "4.0.0",
+    tagline: "Before your agent spends, verify. Before your endpoint launches, test.",
+    simulated_funds: !realPaymentsActive(config),
+    real_funds: realPaymentsActive(config),
+    docs: { openapi: "/openapi.json", llms: "/llms.txt", signing_key: "/v1/signing-key", mcp: "/mcp" },
+    prices_sats: config.prices,
+  };
+}
+
+function statusBody(config: AppConfig, adapters: DisabledPaymentAdapter[], nwcInfo?: NwcWalletInfo): Record<string, unknown> {
+  const real = realPaymentsActive(config);
+  return {
+    service: "agent-payment-assurance",
+    version: "4.0.0",
+    lab_disabled: config.labDisabled,
+    payments_disabled: config.paymentsDisabled,
+    docs_base: publicHttpsBase(config),
+    signing_key_source: config.keySource,
+    payments: {
+      configured_provider: config.paymentProvider,
+      real_payments_enabled: config.realPaymentsEnabled,
+      real_payments: real,
+      lab_provider: "mock",
+      paid_endpoints: real ? "nwc" : config.paymentProvider === "mock" || config.paymentProvider === "nwc" ? "mock" : "unavailable",
+      real_funds: real,
+      nwc: real
+        ? { receive_only: true, methods: nwcInfo?.methods ?? [], network: nwcInfo?.network ?? "" }
+        : { enabled: false },
+      adapters: {
+        mock: real ? "standby" : "enabled",
+        nwc: real ? "receive_only" : "disabled",
+        btcpay: "stub_disabled",
+        phoenixd: "stub_disabled",
+      },
+    },
+    adapter_ids: adapters.map((adapter) => adapter.id),
+    extensions: EXTENSIONS,
+  };
+}
+
+function keyBody(publicKey: Uint8Array, kid: string): Record<string, unknown> {
+  return {
+    kid,
+    alg: "Ed25519",
+    canonicalization: "RFC8785",
+    public_key_hex: publicKeyHex(publicKey),
+    jwk: publicJwk(publicKey, kid),
+    purpose: "Signs lab reports. This is not a Bitcoin or Lightning key.",
+  };
+}
