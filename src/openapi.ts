@@ -1,0 +1,172 @@
+import type { AppConfig } from "./config.js";
+import { publicHttpsBase } from "./public-url.js";
+
+export function openApiDocument(config: AppConfig): Record<string, unknown> {
+  const price = config.prices;
+  return {
+    openapi: "3.1.0",
+    info: {
+      title: "Agent Payment Assurance",
+      version: "4.0.0",
+      summary: "Payment assurance lab. The failure simulator uses lnmock1 test invoices. Paid-route mode is reported by /status.",
+      description:
+        "Test how a payment client behaves against controlled 402 challenges, and inspect payment challenges on URLs the caller submits. This server does not accept wallet seeds. Real payments stay off unless the operator sets both PAYMENT_PROVIDER=nwc and REAL_PAYMENTS_ENABLED=true.",
+    },
+    servers: [{ url: publicHttpsBase(config) ?? "/" }],
+    paths: {
+      "/status": { get: op("status", "Service status, including whether real payments are on.") },
+      "/llms.txt": { get: op("llms", "Plain-text API guide.") },
+      "/openapi.json": { get: op("openapi", "This document.") },
+      "/v1/signing-key": { get: op("signingKey", "Ed25519 public key used to sign reports.") },
+      "/.well-known/jwks.json": { get: op("jwks", "The same report-signing key as a JWK set.") },
+      "/v1/reports/verify": {
+        post: op("verifyReport", "Check a report signature against this server's key.", {
+          requestBody: jsonBody({ $ref: "#/components/schemas/SignedReport" }),
+        }),
+      },
+      "/v1/wallet/readiness": { get: op("walletReadiness", "Requirements a payment client needs. Free.") },
+      "/v1/wallet/check": {
+        post: op("walletCheck", "Compare self-reported booleans with the readiness checklist. Does not connect to a wallet.", {
+          requestBody: jsonBody({ type: "object", additionalProperties: { type: "boolean" } }),
+        }),
+      },
+      "/v1/scan": {
+        post: op("scan", "Fetch a caller-supplied URL and report whether its 402 challenge is well-formed. Free. Does not pay.", {
+          requestBody: jsonBody({ $ref: "#/components/schemas/UrlRequest" }),
+        }),
+      },
+      "/v1/lab/scenarios": { get: op("scenarios", "Simulator scenario catalog.") },
+      "/v1/lab/runs": {
+        post: op("createRun", "Create a simulator run and return scenario URLs. Simulated funds only.", {
+          requestBody: jsonBody({ $ref: "#/components/schemas/CreateRun" }),
+        }),
+      },
+      "/v1/lab/runs/{run_id}/finish": {
+        post: op("finishRun", "Grade the run and return the signed readiness report."),
+      },
+      "/v1/lab/runs/{run_id}/report": {
+        get: op("getReport", "Return the signed readiness report after the run is finished."),
+      },
+      "/v1/lab/runs/{run_id}/s/{scenario}": {
+        get: op("scenario", "Exercise one simulator scenario. May respond 402, 200, 502, or 504."),
+      },
+      "/v1/lab/runs/{run_id}/s/{scenario}/reuse": {
+        get: op("scenarioReuse", "Second URL for the cached-credential scenario."),
+      },
+      "/v1/lab/runs/{run_id}/invoices/{payment_hash}": {
+        get: op("invoiceStatus", "Settlement status for a lab invoice. Does not return a preimage."),
+      },
+      "/v1/mock/pay": {
+        post: op("mockPay", "Settle a lab mock invoice. Returns a preimage once. Not a Lightning payment.", {
+          requestBody: jsonBody({ $ref: "#/components/schemas/MockPay" }),
+        }),
+      },
+      "/v1/vet": {
+        post: op("preflight", "Free Lightning preflight. Observable risks only. Does not judge merchant trust.", {
+          requestBody: jsonBody({ $ref: "#/components/schemas/UrlRequest" }),
+        }),
+      },
+      "/v1/verify": {
+        post: paid("advancedVerification", "Advanced verification. One response, signed, with stated evidence limits.", price.advancedSats),
+      },
+      "/v1/diagnostics": {
+        post: paid("diagnostics", "Protocol and compatibility detail for a caller-supplied URL.", price.deepDiagnosticsSats),
+      },
+      "/v1/live-test": {
+        post: paid("liveTest", "Live payment test. Mock unless real NWC mode is on. Settlement is lookup_invoice in real mode.", price.liveTestSats, false),
+      },
+      "/v1/regression": {
+        post: paid("regression", "Signed regression wrapper for one finished lab run.", price.regressionSats, false),
+      },
+      "/v1/experiments": { get: op("experiments", "Experiment catalog and process-local totals. Simulated settlements are excluded from revenue.") },
+      "/v1/monitoring": { get: op("monitoring", "Monitoring experiment record. No monitor is running.") },
+      "/v1/compatibility": {
+        post: op("compatibility", "Merchant compatibility experiment record. Not a certification.", {
+          requestBody: jsonBody({ $ref: "#/components/schemas/UrlRequest" }),
+        }),
+      },
+      "/v1/contributions": { post: op("contributions", "Voluntary tip. This build does not accept one.") },
+      "/mcp": { post: op("mcp", "MCP streamable HTTP. Tools: scan_endpoint, start_simulator_run, get_readiness_report.") },
+    },
+    components: {
+      schemas: {
+        Problem: {
+          type: "object",
+          properties: {
+            type: { type: "string" },
+            title: { type: "string" },
+            status: { type: "integer" },
+            detail: { type: "string" },
+          },
+          required: ["title", "status", "detail"],
+        },
+        UrlRequest: {
+          type: "object",
+          properties: { url: { type: "string", format: "uri" } },
+          required: ["url"],
+        },
+        CreateRun: {
+          type: "object",
+          properties: {
+            spend_limit_msat: { type: "integer", minimum: 1 },
+            accepted_networks: { type: "array", items: { type: "string" }, minItems: 1 },
+            label: { type: "string" },
+          },
+          required: ["spend_limit_msat", "accepted_networks"],
+        },
+        MockPay: {
+          type: "object",
+          properties: {
+            invoice: { type: "string", description: "A lnmock1 invoice issued by this server." },
+            run_id: { type: "string" },
+            scenario: { type: "string" },
+          },
+          required: ["invoice"],
+        },
+        SignedReport: { type: "object", additionalProperties: true },
+        PaymentChallenge: {
+          type: "object",
+          description: "HTTP 402 body used by lab scenarios and paid routes. Settlement is mock.",
+          properties: {
+            simulated: { const: true },
+            real_funds: { const: false },
+            protocols: { type: "array", items: { type: "string" } },
+            l402: { type: "object" },
+          },
+        },
+      },
+    },
+  };
+}
+
+function op(operationId: string, summary: string, extra: Record<string, unknown> = {}): Record<string, unknown> {
+  return {
+    operationId,
+    summary,
+    responses: {
+      "200": { description: "OK" },
+      "400": { description: "Bad request", content: { "application/problem+json": { schema: { $ref: "#/components/schemas/Problem" } } } },
+      "402": {
+        description: "Payment challenge. lnmock1 test invoices spend no real sats.",
+        headers: {
+          "WWW-Authenticate": { schema: { type: "string" }, description: "L402 challenge when a payment is required." },
+          "PAYMENT-REQUIRED": { schema: { type: "string" }, description: "Base64 JSON x402 subset when a payment is required." },
+        },
+        content: { "application/json": { schema: { $ref: "#/components/schemas/PaymentChallenge" } } },
+      },
+    },
+    ...extra,
+  };
+}
+
+function paid(operationId: string, summary: string, sats: number, wantsUrl = true): Record<string, unknown> {
+  return op(operationId, summary, {
+    "x-tavern-price": { amount_sats: sats, currency: "BTC", network: "mock:lightning", experimental: true },
+    description: `Experimental price: ${sats} sats, settled only by the mock provider.`,
+    ...(wantsUrl ? { requestBody: jsonBody({ $ref: "#/components/schemas/UrlRequest" }) } : { requestBody: jsonBody({ type: "object" }) }),
+  });
+}
+
+function jsonBody(schema: Record<string, unknown>): Record<string, unknown> {
+  return { required: true, content: { "application/json": { schema } } };
+}

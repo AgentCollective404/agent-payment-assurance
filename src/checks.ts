@@ -1,0 +1,192 @@
+import { decodeInvoice } from "./protocol/bolt11.js";
+import { parseL402Header, parsePaymentRequiredHeader } from "./protocol/parse.js";
+import { signDocument, type SignedDocument } from "./reports/signing.js";
+import type { ChallengeFetcher, FetchedChallenge } from "./scan/fetch.js";
+import { inspectFetch, vettingRisks, type ScanReport } from "./scan/inspect.js";
+import { assertPublicHttpUrl } from "./scan/ssrf.js";
+
+export async function quickScan(fetcher: ChallengeFetcher, url: string, now: Date): Promise<ScanReport> {
+  assertPublicHttpUrl(url);
+  const fetched = await fetcher(url);
+  return inspectFetch(fetched, now.toISOString());
+}
+
+export async function diagnosticsReport(
+  fetcher: ChallengeFetcher,
+  url: string,
+  payment: { paymentHash: string; amountMsat: number; simulated?: boolean },
+  privateKey: Uint8Array,
+  now: Date,
+): Promise<SignedDocument> {
+  const fetched = await fetchOrExplain(fetcher, url);
+  const scan = inspectFetch(fetched, now.toISOString());
+  const invoices = invoiceDecodes(fetched);
+  return signDocument(
+    {
+      report_type: "agent-tavern.diagnostics.v1",
+      simulated_payment: payment.simulated !== false,
+      real_funds: payment.simulated === false,
+      price_msat: payment.amountMsat,
+      payment_hash: payment.paymentHash,
+      fetched_at: now.toISOString(),
+      scan,
+      invoices,
+      tls: fetched.tls,
+      compatibility: [
+        "An L402 challenge on this reading uses a WWW-Authenticate scheme of L402 with macaroon or token, plus invoice.",
+        "A PAYMENT-REQUIRED value is base64 JSON. This lab's own challenges use x402Version 2 and put the amount in millisatoshis as a decimal string.",
+        "BOLT11 fields reported here are payment hash, amount, expiry, description, and the human-readable prefix when the decoder returns them. This decoder does not report a description hash.",
+        "Invoices with the lnmock1 prefix are lab fixtures. They are not BOLT11 and must not be sent to a Lightning wallet.",
+      ],
+      disclaimer:
+        "This is a reading of one HTTP response. It does not say the operator is trustworthy, and it does not say a later payment would be delivered.",
+    },
+    privateKey,
+  );
+}
+
+export async function preflightReport(fetcher: ChallengeFetcher, url: string, now: Date): Promise<Record<string, unknown>> {
+  const fetched = await fetchOrExplain(fetcher, url);
+  const scan = inspectFetch(fetched, now.toISOString());
+  return {
+    report_type: "agent-tavern.preflight.v1",
+    price_msat: 0,
+    charged: false,
+    url: fetched.url,
+    final_url: fetched.finalUrl,
+    observed_at: now.toISOString(),
+    http_status: fetched.status,
+    tls: fetched.tls,
+    well_formed: scan.well_formed,
+    protocols: scan.protocols,
+    issues: scan.issues,
+    risks: vettingRisks(fetched, scan),
+    operator_decides: true,
+    disclaimer:
+      "Free preflight of one response. It does not say the operator is trustworthy, solvent, or that a payment would be delivered. The operator keeps the payment decision.",
+  };
+}
+
+const REMEDIATION: Record<string, string> = {
+  invoice_expired: "The invoice expiry is already in the past. A later challenge would be a different request.",
+  invoice_unrecognized: "The invoice string was not a lab mock invoice or a decoded BOLT11 invoice.",
+  amount_mismatch: "The amounts in the challenge do not match each other.",
+  invoice_mismatch: "The L402 invoice and the x402 invoice are different strings.",
+  tls_absent: "The final URL did not use HTTPS.",
+  tls_certificate_expired: "The certificate dates do not cover the current time.",
+  malformed_challenge: "The 402 challenge is missing required fields.",
+  no_payment_challenge: "The response did not include a payment challenge.",
+  endpoint_unreachable: "The URL did not return a response.",
+  advertised_price_mismatch: "A stated price and the decoded invoice amount differ.",
+};
+
+export async function advancedVerificationReport(
+  fetcher: ChallengeFetcher,
+  url: string,
+  payment: { paymentHash: string; amountMsat: number; simulated: boolean },
+  priorObservations: number,
+  privateKey: Uint8Array,
+  now: Date,
+): Promise<SignedDocument> {
+  const fetched = await fetchOrExplain(fetcher, url);
+  const scan = inspectFetch(fetched, now.toISOString());
+  const risks = vettingRisks(fetched, scan);
+  const invoices = invoiceDecodes(fetched);
+  return signDocument(
+    {
+      report_type: "agent-tavern.verification.v1",
+      simulated_payment: payment.simulated,
+      real_funds: !payment.simulated,
+      price_msat: payment.amountMsat,
+      payment_hash: payment.paymentHash,
+      url: fetched.url,
+      final_url: fetched.finalUrl,
+      observed_at: now.toISOString(),
+      http_status: fetched.status,
+      tls: fetched.tls,
+      well_formed: scan.well_formed,
+      protocols: scan.protocols,
+      issues: scan.issues,
+      risks,
+      invoices,
+      historical_observations: priorObservations,
+      historical_note:
+        priorObservations === 0
+          ? "No earlier observations of this request are stored in this process."
+          : `${priorObservations} earlier stored observations matched this request hash. That is not a reliability rating.`,
+      remediation: risks.map((risk) => ({
+        code: risk.code,
+        detail: REMEDIATION[risk.code] ?? "The observation is listed in risks.",
+      })),
+      evidence_limitations: [
+        "One HTTP response, plus invoices decoded from that response.",
+        "No payment was sent to the URL by this check.",
+        "Historical counts are this process only.",
+        "This report does not say the operator is trustworthy or that a later payment would be delivered.",
+      ],
+      operator_decides: true,
+      disclaimer:
+        "Advanced verification of observable request properties. It is not a certification and it does not decide whether to pay.",
+    },
+    privateKey,
+  );
+}
+
+export async function vettingReport(
+  fetcher: ChallengeFetcher,
+  url: string,
+  payment: { paymentHash: string; amountMsat: number },
+  privateKey: Uint8Array,
+  now: Date,
+): Promise<SignedDocument> {
+  const fetched = await fetchOrExplain(fetcher, url);
+  const scan = inspectFetch(fetched, now.toISOString());
+  return signDocument(
+    {
+      report_type: "agent-tavern.vetting.v1",
+      simulated_payment: true,
+      real_funds: false,
+      price_msat: payment.amountMsat,
+      payment_hash: payment.paymentHash,
+      url: fetched.url,
+      final_url: fetched.finalUrl,
+      observed_at: now.toISOString(),
+      http_status: fetched.status,
+      tls: fetched.tls,
+      well_formed: scan.well_formed,
+      risks: vettingRisks(fetched, scan),
+      disclaimer:
+        "Observable properties of one response. This does not say the operator is trustworthy, solvent, or that a payment would be delivered.",
+    },
+    privateKey,
+  );
+}
+
+async function fetchOrExplain(fetcher: ChallengeFetcher, url: string): Promise<FetchedChallenge> {
+  try {
+    return await fetcher(url);
+  } catch (error) {
+    const message = error instanceof Error ? error.message : "The URL could not be fetched.";
+    return {
+      url,
+      finalUrl: url,
+      status: 0,
+      headers: {},
+      body: "",
+      truncated: false,
+      latencyMs: 0,
+      tls: { used: false, certificate_valid: null, valid_to: null, valid_from: null, error: message },
+    };
+  }
+}
+
+function invoiceDecodes(fetched: FetchedChallenge): Array<Record<string, unknown>> {
+  const out: Array<Record<string, unknown>> = [];
+  const l402 = parseL402Header(fetched.headers["www-authenticate"] ?? null);
+  const x402 = parsePaymentRequiredHeader(fetched.headers["payment-required"] ?? null);
+  if (l402.params?.invoice) out.push({ source: "l402", ...decodeInvoice(l402.params.invoice) });
+  if (x402.accept?.invoice && x402.accept.invoice !== l402.params?.invoice) {
+    out.push({ source: "x402", ...decodeInvoice(x402.accept.invoice) });
+  }
+  return out;
+}
