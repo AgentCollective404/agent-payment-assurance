@@ -2,7 +2,7 @@
 
 A later registration would send:
 
-- origin: `https://agent-tavern.apps.grok.bot`
+- origin: `https://agent-payment-assurance.apps.grok.bot`
 - name: Agent Payment Assurance
 - repository: `AgentCollective404/agent-payment-assurance`
 - protocol: L402

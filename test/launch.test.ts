@@ -15,7 +15,7 @@ describe("public docs base", () => {
     expect(publicHttpsBase({ publicBaseUrl: "https://localhost/lab" })).toBeNull();
     expect(publicHttpsBase({ publicBaseUrl: "https://tavern.example" })).toBe("https://tavern.example");
     expect(resolvePublicBaseUrl(undefined, "test")).toBeNull();
-    expect(resolvePublicBaseUrl(undefined, "production")).toBe("https://agent-tavern.apps.grok.bot");
+    expect(resolvePublicBaseUrl(undefined, "production")).toBe("https://agent-payment-assurance.apps.grok.bot");
     expect(resolvePublicBaseUrl("https://other.example", "production")).toBe("https://other.example");
     const doc = JSON.stringify(openApiDocument(createTestConfig({ publicBaseUrl: "http://127.0.0.1:8787" })));
     expect(doc).not.toContain("127.0.0.1");

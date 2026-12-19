@@ -51,22 +51,4 @@ export function problem(
   return { type: "about:blank", title, status, detail, ...extra };
 }
 
-const SECRET_KEYS = new Set([
-  "seed",
-  "mnemonic",
-  "wallet_seed",
-  "private_key",
-  "secret_key",
-  "xprv",
-  "node_seed",
-]);
-
-export function containsWalletSecret(value: unknown, depth = 0): boolean {
-  if (depth > 6 || value === null || typeof value !== "object") return false;
-  if (Array.isArray(value)) return value.some((item) => containsWalletSecret(item, depth + 1));
-  for (const [key, child] of Object.entries(value)) {
-    if (SECRET_KEYS.has(key.toLowerCase())) return true;
-    if (containsWalletSecret(child, depth + 1)) return true;
-  }
-  return false;
-}
+export { containsWalletSecret } from "./wallet-secret.js";
