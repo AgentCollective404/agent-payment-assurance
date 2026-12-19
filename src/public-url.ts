@@ -1,7 +1,7 @@
 import type { AppConfig } from "./config.js";
 
-/** Origin of the published Grok Build app. Used only when NODE_ENV=production and PUBLIC_BASE_URL is unset. */
-export const PUBLISHED_DOCS_ORIGIN = "https://agent-tavern.apps.grok.bot";
+/** Origin of this published app. Used only when NODE_ENV=production and PUBLIC_BASE_URL is unset. */
+export const PUBLISHED_DOCS_ORIGIN = "https://agent-payment-assurance.apps.grok.bot";
 
 export function resolvePublicBaseUrl(explicit: string | undefined, nodeEnv: string | undefined): string | null {
   if (explicit && explicit.length > 0) return explicit;

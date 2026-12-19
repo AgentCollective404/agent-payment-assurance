@@ -3,9 +3,9 @@ name: Agent Payment Assurance readiness
 description: Draft composite action. Not published. Runs the Wallet Doctor lab test against the live lab and does not spend.
 inputs:
   server:
-    description: Public HTTPS origin of an Agent Payment Assurance server. The live lab is https://agent-tavern.apps.grok.bot.
+    description: Public HTTPS origin of an Agent Payment Assurance server. The live lab is https://agent-payment-assurance.apps.grok.bot.
     required: true
-    default: https://agent-tavern.apps.grok.bot
+    default: https://agent-payment-assurance.apps.grok.bot
 runs:
   using: composite
   steps:

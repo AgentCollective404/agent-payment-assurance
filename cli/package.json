@@ -3,7 +3,7 @@
   "version": "4.0.0",
   "private": false,
   "description": "Wallet Doctor CLI for Agent Payment Assurance. Does not collect wallet credentials and does not spend.",
-  "homepage": "https://agent-tavern.apps.grok.bot",
+  "homepage": "https://agent-payment-assurance.apps.grok.bot",
   "repository": {
     "type": "git",
     "url": "https://github.com/AgentCollective404/agent-payment-assurance",

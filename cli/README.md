@@ -2,7 +2,7 @@
 
 Open-source CLI for the Agent Payment Assurance lab. It does not collect wallet credentials and it does not spend, at install or at any later command.
 
-The live lab is `https://agent-tavern.apps.grok.bot`. The public source repository is [`AgentCollective404/agent-payment-assurance`](https://github.com/AgentCollective404/agent-payment-assurance). This package is not published to npm. `npm publish` is not part of the build.
+The live lab is `https://agent-payment-assurance.apps.grok.bot`. The public source repository is [`AgentCollective404/agent-payment-assurance`](https://github.com/AgentCollective404/agent-payment-assurance). This package is not published to npm. `npm publish` is not part of the build.
 
 ## Commands
 
@@ -26,5 +26,5 @@ Create a receive-only NWC connection in Alby Hub: `make_invoice`, `lookup_invoic
 `lnget` can be pointed at a lab scenario URL or a paid route. Use `--max-cost` so the operator's cap is enforced by lnget, not by this CLI. This CLI's sandbox test uses the mock invoice endpoint and does not call lnget.
 
 ```bash
-lnget --max-cost 21 https://agent-tavern.apps.grok.bot/v1/live-test
+lnget --max-cost 21 https://agent-payment-assurance.apps.grok.bot/v1/live-test
 ```

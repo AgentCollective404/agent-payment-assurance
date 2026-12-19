@@ -60,7 +60,7 @@ describe("postgres boot", () => {
         poll();
       });
       const status = JSON.parse(body) as { docs_base: string; payments: { real_funds: boolean; configured_provider: string } };
-      expect(status.docs_base).toBe("https://agent-tavern.apps.grok.bot");
+      expect(status.docs_base).toBe("https://agent-payment-assurance.apps.grok.bot");
       expect(status.payments.real_funds).toBe(false);
       expect(status.payments.configured_provider).toBe("mock");
       expect(child.exitCode).toBeNull();

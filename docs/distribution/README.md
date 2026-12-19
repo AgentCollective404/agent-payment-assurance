@@ -2,7 +2,7 @@
 
 Nothing in this folder has been submitted. Publishing, registry listings, and community posts need the owner's approval.
 
-The live lab is `https://agent-tavern.apps.grok.bot`. The public source repository is [`AgentCollective404/agent-payment-assurance`](https://github.com/AgentCollective404/agent-payment-assurance).
+The live lab is `https://agent-payment-assurance.apps.grok.bot`. The public source repository is [`AgentCollective404/agent-payment-assurance`](https://github.com/AgentCollective404/agent-payment-assurance).
 
 - `alby.md` — note for an Alby payments-skill mention
 - `lightning-labs.md` — note for an lnget mention
