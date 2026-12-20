@@ -1,6 +1,6 @@
 {
   "name": "AgentCollective404/agent-payment-assurance",
-  "description": "Agent Payment Assurance lab and free 402 preflight at https://agent-tavern.apps.grok.bot. lnmock1 test invoices spend no real sats. This file has not been submitted to a registry.",
+  "description": "Agent Payment Assurance lab and free 402 preflight at https://agent-payment-assurance.apps.grok.bot. lnmock1 test invoices spend no real sats. This file has not been submitted to a registry.",
   "version": "4.0.0",
   "repository": {
     "url": "https://github.com/AgentCollective404/agent-payment-assurance",
@@ -9,7 +9,7 @@
   "remotes": [
     {
       "type": "streamable-http",
-      "url": "https://agent-tavern.apps.grok.bot/mcp"
+      "url": "https://agent-payment-assurance.apps.grok.bot/mcp"
     }
   ]
 }

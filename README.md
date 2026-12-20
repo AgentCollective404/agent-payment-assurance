@@ -2,7 +2,7 @@
 
 Version 4.0. Before your agent spends, verify. Before your endpoint launches, test.
 
-The live lab is `https://agent-tavern.apps.grok.bot`.
+The live lab is `https://agent-payment-assurance.apps.grok.bot`.
 
 This is a developer tool for people configuring payment-enabled agents and paid HTTP APIs. It is a controlled lab for L402-style and x402-style HTTP 402 challenges. It is not a tip jar and it does not hold funds.
 
@@ -47,7 +47,7 @@ npm run dev
 
 `npm run dev` listens on `0.0.0.0:8787` unless `HOST` and `PORT` are set. `npm run demo` starts a temporary server, runs the reference client through all 10 scenarios, and prints a signed readiness report. The reference client is `src/client/sample-agent.ts`. It only settles `lnmock1` invoices.
 
-The sample setup needs no secrets and no wallet. `PAYMENT_PROVIDER` defaults to `mock`. If the process cannot write `data/`, or the SQLite addon cannot be loaded, it keeps the records and the report-signing key in memory for that process. Scenario links are paths on this server unless `PUBLIC_BASE_URL` is set. When `NODE_ENV=production` and `PUBLIC_BASE_URL` is unset, public docs use `https://agent-tavern.apps.grok.bot`. Do not build those links from the Host header.
+The sample setup needs no secrets and no wallet. `PAYMENT_PROVIDER` defaults to `mock`. If the process cannot write `data/`, or the SQLite addon cannot be loaded, it keeps the records and the report-signing key in memory for that process. Scenario links are paths on this server unless `PUBLIC_BASE_URL` is set. When `NODE_ENV=production` and `PUBLIC_BASE_URL` is unset, public docs use `https://agent-payment-assurance.apps.grok.bot`. Do not build those links from the Host header.
 
 A local SQLite file is created at `data/tavern.sqlite` when `DATABASE_URL` is unset. Tests use an in-memory database. Set `DATABASE_URL=postgres://...` to use Postgres. The Postgres schema is in `src/db/schema.pg.ts` and `src/db/sql.ts`. This workspace verifies the SQLite path.
 
