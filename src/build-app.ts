@@ -5,6 +5,7 @@ import { advancedVerificationReport, diagnosticsReport, preflightReport, quickSc
 import { realPaymentsActive, type AppConfig, satsToMsat } from "./config.js";
 import { TtlCache } from "./cache.js";
 import { classifyActor, experimentCatalog, summarizeExperiments } from "./experiments.js";
+import { FreeUsageCounter, freeUsageKind, isInternalFreeUsage } from "./free-usage.js";
 import { newId, sha256Hex } from "./ids.js";
 import { publicHttpsBase } from "./public-url.js";
 import type { Store } from "./db/types.js";
@@ -81,6 +82,7 @@ export async function buildApp(input: BuildInput): Promise<FastifyInstance> {
   const kid = signingKid(publicKey);
   const real = realPaymentsActive(config);
   const verifyCache = new TtlCache<Record<string, unknown>>(config.verifyCacheTtlSec * 1000);
+  const freeUsage = new FreeUsageCounter();
   async function recordUse(
     request: FastifyRequest,
     entry: { experiment: string; amountMsat: number; simulated: boolean; requestHash: string | null; paymentHash: string | null; cached: boolean },
@@ -165,6 +167,13 @@ export async function buildApp(input: BuildInput): Promise<FastifyInstance> {
     }
     request.log.error({ err: error }, "request failed");
     return reply.code(500).type("application/problem+json").send(problem(500, "Internal error", "The request could not be completed."));
+  });
+
+  app.addHook("onRequest", async (request) => {
+    const kind = freeUsageKind(request.method, request.url);
+    if (!kind) return;
+    if (isInternalFreeUsage(request.headers, config.internalClients)) return;
+    freeUsage.record(kind);
   });
 
   app.addHook("onRequest", async (request, reply) => {
@@ -449,6 +458,7 @@ export async function buildApp(input: BuildInput): Promise<FastifyInstance> {
   app.get("/v1/experiments", async () => ({
     catalog: experimentCatalog(config),
     totals: summarizeExperiments(await input.store.listExperiments()),
+    free_usage: freeUsage.snapshot(),
     payments_disabled: config.paymentsDisabled,
     real_payments: real,
   }));

@@ -78,7 +78,7 @@ export function openApiDocument(config: AppConfig): Record<string, unknown> {
       "/v1/regression": {
         post: paid("regression", "Signed regression wrapper for one finished lab run.", price.regressionSats, false),
       },
-      "/v1/experiments": { get: op("experiments", "Experiment catalog and process-local totals. Simulated settlements are excluded from revenue.") },
+      "/v1/experiments": { get: op("experiments", "Experiment catalog, process-local paid totals, and free_usage counts. Free hits are separate from paid settlements.") },
       "/v1/monitoring": { get: op("monitoring", "Monitoring experiment record. No monitor is running.") },
       "/v1/compatibility": {
         post: op("compatibility", "Merchant compatibility experiment record. Not a certification.", {

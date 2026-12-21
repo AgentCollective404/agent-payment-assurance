@@ -16,7 +16,7 @@ The default process does not move bitcoin. `GET /status` then reports `real_paym
 - The lab never asks for a wallet seed, mnemonic, or node private key. If a request body contains one of those field names, it is rejected.
 - Endpoint scans are real HTTP GETs of a URL the caller submits. The lab does not pay the URL it scans.
 - Readiness reports describe one observed run. They are not certifications, and they do not say a merchant is trustworthy.
-- There is no seeded traffic, no sample customers, and no usage statistics.
+- There is no seeded traffic and no sample customers. `GET /v1/experiments` includes process-local `free_usage` counts for the homepage, free preflight, failure simulator, and MCP. Those counts store no visitor identity, exclude internal clients, and are separate from paid settlement totals.
 
 ## Real payments (owner's NWC wallet)
 

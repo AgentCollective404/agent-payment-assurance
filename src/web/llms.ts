@@ -48,7 +48,7 @@ Mock invoices use the lnmock1 prefix and are not BOLT11. Settle them only at POS
 - POST /v1/regression — signed regression report for a finished lab run, ${regressionSats} sats.
 - GET /v1/monitoring — experiment record only. Price listed at ${monitoringSatsPerMonth} sats per month. No monitor is running.
 - POST /v1/compatibility — merchant compatibility experiment record. Not a certification.
-- GET /v1/experiments — catalog and process-local totals. Simulated settlements are not revenue.
+- GET /v1/experiments — catalog, process-local paid totals, and free_usage counts for the homepage, preflight, failure simulator, and MCP. Free hits are not paid settlements. Internal clients are excluded. Simulated settlements are not revenue.
 
 Paid routes answer HTTP 402 with WWW-Authenticate: L402 and a PAYMENT-REQUIRED header. The macaroon is bound to the invoice payment hash. lnmock1 test invoices spend no real sats and settle at POST /v1/mock/pay. In real NWC mode, pay the BOLT11 invoice from your wallet and retry with the preimage. Settlement is lookup_invoice on the owner's wallet. One settled credential pays for one successful response. This server never calls pay_invoice or pay_keysend.
 
