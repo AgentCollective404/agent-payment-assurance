@@ -9,7 +9,7 @@
   },
   "scripts": {
     "dev": "tsx src/index.ts",
-    "build": "tsc -p tsconfig.build.json && node scripts/migrate.mjs",
+    "build": "tsc -p tsconfig.build.json && node scripts/copy-icon.mjs && node scripts/migrate.mjs",
     "start": "node dist/index.js",
     "test": "vitest run",
     "demo": "tsx scripts/demo-agent.ts",

@@ -38,6 +38,25 @@ describe("MCP", () => {
     expect(listed.statusCode).toBe(200);
     const names = toolNames(listed.body);
     expect(names).toEqual(expect.arrayContaining(["scan_endpoint", "start_simulator_run", "get_readiness_report"]));
+    const tools = listedTools(listed.body);
+    const scan = tools.find((tool) => tool.name === "scan_endpoint");
+    const start = tools.find((tool) => tool.name === "start_simulator_run");
+    const report = tools.find((tool) => tool.name === "get_readiness_report");
+    expect(scan?.inputSchema.properties?.url?.description).toBe(
+      "Full http(s) URL of the endpoint to check for a well-formed HTTP 402 / L402 payment challenge.",
+    );
+    expect(start?.inputSchema.properties?.spend_limit_msat?.description).toBe(
+      "Maximum simulated spend for this lab run, in millisatoshis (1 to 100,000,000,000).",
+    );
+    expect(start?.inputSchema.properties?.accepted_networks?.description).toBe(
+      'Payment networks the caller accepts, e.g. "bitcoin" or "lightning" (1 to 8 names).',
+    );
+    expect(start?.inputSchema.properties?.accepted_networks?.items?.description).toBe("A payment network name the caller accepts.");
+    expect(start?.inputSchema.properties?.label?.description).toBe("Optional short label to identify this lab run (up to 80 characters).");
+    expect(report?.inputSchema.properties?.run_id?.description).toBe("ID of the simulator lab run returned by start_simulator_run.");
+    expect(report?.inputSchema.properties?.finish?.description).toBe(
+      "Set true to grade and finalize the run before returning the report; default false.",
+    );
     const rejected = await harness.app.inject({
       method: "POST",
       url: "/mcp",
@@ -104,8 +123,18 @@ describe("MCP", () => {
   });
 });
 
-function toolNames(body: string): string[] {
+type ListedTool = {
+  name: string;
+  inputSchema: {
+    properties?: Record<string, { description?: string; items?: { description?: string } }>;
+  };
+};
+
+function listedTools(body: string): ListedTool[] {
   const parsed = body.includes("data:") ? JSON.parse(body.split("data:").at(-1) ?? "{}") : JSON.parse(body);
-  const tools = parsed.result?.tools ?? parsed.tools ?? [];
-  return tools.map((tool: { name: string }) => tool.name);
+  return parsed.result?.tools ?? parsed.tools ?? [];
+}
+
+function toolNames(body: string): string[] {
+  return listedTools(body).map((tool) => tool.name);
 }

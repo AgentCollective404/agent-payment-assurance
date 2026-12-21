@@ -6,6 +6,13 @@
     "url": "https://github.com/AgentCollective404/agent-payment-assurance",
     "source": "url"
   },
+  "icons": [
+    {
+      "src": "https://agent-payment-assurance.apps.grok.bot/icon.png",
+      "mimeType": "image/png",
+      "sizes": ["256x256"]
+    }
+  ],
   "remotes": [
     {
       "type": "streamable-http",

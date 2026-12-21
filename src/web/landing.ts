@@ -15,6 +15,7 @@ export function renderLanding(config: AppConfig): string {
 <title>Agent Payment Assurance</title>
 <meta name="description" content="A test lab for AI agents that pay with Bitcoin Lightning HTTP 402 challenges. lnmock1 test invoices spend no real sats.">
 <link rel="describedby" href="/llms.txt">
+<link rel="icon" href="/icon.png" type="image/png">
 <style>
   :root { color-scheme: light; }
   * { box-sizing: border-box; }

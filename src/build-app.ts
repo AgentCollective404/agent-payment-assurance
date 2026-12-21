@@ -8,6 +8,7 @@ import { classifyActor, experimentCatalog, summarizeExperiments } from "./experi
 import { FreeUsageCounter, freeUsageKind, isInternalFreeUsage } from "./free-usage.js";
 import { newId, sha256Hex } from "./ids.js";
 import { publicHttpsBase } from "./public-url.js";
+import { ICON_PNG } from "./web/icon.js";
 import type { Store } from "./db/types.js";
 import { EXTENSIONS } from "./extensions.js";
 import { containsWalletSecret, HttpError, problem, ProviderDisabledError, SsrfError } from "./http/errors.js";
@@ -200,6 +201,10 @@ export async function buildApp(input: BuildInput): Promise<FastifyInstance> {
   const mcp = createMcpHandler(mcpRuntime, { maxSessions: input.mcpMaxSessions ?? 200 });
   app.addHook("onClose", async () => {
     await mcp.close();
+  });
+
+  app.get("/icon.png", async (_request, reply) => {
+    return reply.type("image/png").send(ICON_PNG);
   });
 
   app.get("/", async (request, reply) => {
@@ -622,7 +627,7 @@ function statusOf(error: unknown): number {
 
 function discoveryAllowed(method: string, url: string): boolean {
   const path = url.split("?")[0] ?? url;
-  if (method === "GET" && (path === "/" || path === "/llms.txt" || path === "/openapi.json" || path === "/robots.txt")) return true;
+  if (method === "GET" && (path === "/" || path === "/icon.png" || path === "/llms.txt" || path === "/openapi.json" || path === "/robots.txt")) return true;
   if (method === "GET" && (path === "/status" || path === "/health" || path === "/v1/signing-key" || path === "/.well-known/jwks.json")) {
     return true;
   }

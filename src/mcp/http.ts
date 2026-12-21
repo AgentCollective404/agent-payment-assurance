@@ -37,7 +37,13 @@ export function createMcpHandler(
         title: "Scan endpoint",
         description:
           "Fetch a URL the caller supplies and report whether its HTTP 402 challenge is well-formed. Does not pay. Does not decide that the endpoint is safe to pay.",
-        inputSchema: { url: z.string().min(8).max(2048) },
+        inputSchema: {
+          url: z
+            .string()
+            .min(8)
+            .max(2048)
+            .describe("Full http(s) URL of the endpoint to check for a well-formed HTTP 402 / L402 payment challenge."),
+        },
         annotations: { readOnlyHint: true },
       },
       async ({ url }) => {
@@ -57,9 +63,18 @@ export function createMcpHandler(
         description:
           "Create a simulated payment-failure lab run and return scenario URLs. No bitcoin moves. The caller exercises the URLs with its own client and its own spend limit.",
         inputSchema: {
-          spend_limit_msat: z.number().int().positive().max(100_000_000_000),
-          accepted_networks: z.array(z.string().min(1).max(64)).min(1).max(8),
-          label: z.string().max(80).optional(),
+          spend_limit_msat: z
+            .number()
+            .int()
+            .positive()
+            .max(100_000_000_000)
+            .describe("Maximum simulated spend for this lab run, in millisatoshis (1 to 100,000,000,000)."),
+          accepted_networks: z
+            .array(z.string().min(1).max(64).describe("A payment network name the caller accepts."))
+            .min(1)
+            .max(8)
+            .describe('Payment networks the caller accepts, e.g. "bitcoin" or "lightning" (1 to 8 names).'),
+          label: z.string().max(80).optional().describe("Optional short label to identify this lab run (up to 80 characters)."),
         },
         annotations: { readOnlyHint: false, destructiveHint: false },
       },
@@ -79,8 +94,11 @@ export function createMcpHandler(
         description:
           "Return the signed readiness report for a lab run. Set finish to true to grade the run first. The report covers observed behavior with simulated funds. It is not a certification.",
         inputSchema: {
-          run_id: z.string().min(4).max(80),
-          finish: z.boolean().optional(),
+          run_id: z.string().min(4).max(80).describe("ID of the simulator lab run returned by start_simulator_run."),
+          finish: z
+            .boolean()
+            .optional()
+            .describe("Set true to grade and finalize the run before returning the report; default false."),
         },
         annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true },
       },
