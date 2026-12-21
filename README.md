@@ -4,6 +4,14 @@ Version 4.0. Before your agent spends, verify. Before your endpoint launches, te
 
 The live lab is `https://agent-payment-assurance.apps.grok.bot`.
 
+## Install as an agent skill
+
+```bash
+npx skills add AgentCollective404/agent-payment-assurance
+```
+
+See [`SKILL.md`](SKILL.md) for when to trigger the skill, the free `/v1/vet` preflight, remote MCP, and the mock 402 lab.
+
 This is a developer tool for people configuring payment-enabled agents and paid HTTP APIs. It is a controlled lab for L402-style and x402-style HTTP 402 challenges. It is not a tip jar and it does not hold funds.
 
 ## What is mocked
