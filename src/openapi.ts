@@ -35,6 +35,11 @@ export function openApiDocument(config: AppConfig): Record<string, unknown> {
           requestBody: jsonBody({ $ref: "#/components/schemas/UrlRequest" }),
         }),
       },
+      "/v1/drift": {
+        post: op("drift", "Compare a live HTTP 402, x402, or L402 price with a declared catalog or expected terms. Free. Does not pay.", {
+          requestBody: jsonBody({ $ref: "#/components/schemas/DriftRequest" }),
+        }),
+      },
       "/v1/lab/scenarios": { get: op("scenarios", "Simulator scenario catalog.") },
       "/v1/lab/runs": {
         post: op("createRun", "Create a simulator run and return scenario URLs. Simulated funds only.", {
@@ -86,7 +91,7 @@ export function openApiDocument(config: AppConfig): Record<string, unknown> {
         }),
       },
       "/v1/contributions": { post: op("contributions", "Voluntary tip. This build does not accept one.") },
-      "/mcp": { post: op("mcp", "MCP streamable HTTP. Tools: scan_endpoint, start_simulator_run, get_readiness_report.") },
+      "/mcp": { post: op("mcp", "MCP streamable HTTP. Tools: scan_endpoint, check_catalog_drift, start_simulator_run, get_readiness_report.") },
     },
     components: {
       schemas: {
@@ -104,6 +109,17 @@ export function openApiDocument(config: AppConfig): Record<string, unknown> {
           type: "object",
           properties: { url: { type: "string", format: "uri" } },
           required: ["url"],
+        },
+        DriftRequest: {
+          type: "object",
+          required: ["url"],
+          properties: {
+            url: { type: "string", format: "uri" },
+            expected_amount: { anyOf: [{ type: "string" }, { type: "number" }] },
+            expected_network: { type: "string" },
+            expected_asset: { type: "string" },
+            catalog_url: { type: "string", format: "uri" },
+          },
         },
         CreateRun: {
           type: "object",

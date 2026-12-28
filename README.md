@@ -113,6 +113,7 @@ Free:
 
 - `GET /v1/wallet/readiness` and `POST /v1/wallet/check` (self-reported; it does not open a wallet)
 - `POST /v1/scan` with `{ "url" }`
+- `POST /v1/drift` with `{ "url" }` and optional `expected_amount`, `expected_network`, `expected_asset`, or `catalog_url`. Free. It compares a live HTTP 402 price with a declared `/.well-known/x402` manifest or expected terms and does not pay. Automated daily drift monitoring is a USD monthly plan and is not running.
 - `GET /v1/lab/scenarios`
 - `POST /v1/lab/runs` then exercise the returned URLs, then `POST /v1/lab/runs/{id}/finish`
 
@@ -129,7 +130,7 @@ Mock paywall, experimental prices from config (defaults in sats):
 
 `POST /v1/mock/pay` with `{ "invoice" }` settles a mock invoice once and returns the preimage once.
 
-MCP tools at `POST /mcp`: `scan_endpoint`, `start_simulator_run`, `get_readiness_report`. A browser `Origin` other than localhost is rejected unless it is listed in `MCP_ALLOWED_ORIGINS` or matches `PUBLIC_BASE_URL`.
+MCP tools at `POST /mcp`: `scan_endpoint`, `check_catalog_drift`, `start_simulator_run`, `get_readiness_report`. A browser `Origin` other than localhost is rejected unless it is listed in `MCP_ALLOWED_ORIGINS` or matches `PUBLIC_BASE_URL`.
 
 `LAB_DISABLED=true` returns 503 for lab, scan, pay, and MCP routes. The landing page, docs, and finished reports stay readable.
 

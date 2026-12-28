@@ -58,6 +58,8 @@ export function renderLanding(config: AppConfig): string {
   <ul>
     <li>Wallet readiness checklist and a self-report check. Free. It does not connect to a wallet.</li>
     <li>Endpoint quick scan. Free. You submit the URL. Private, loopback, and metadata addresses are refused.</li>
+    <li>Catalog drift check at <code>POST /v1/drift</code> and MCP tool <code>check_catalog_drift</code>. Free. It compares a live HTTP 402, x402 (USDC), or L402 (Lightning) price with a declared <code>/.well-known/x402</code> manifest, a catalog URL, or an expected price. It does not pay.</li>
+    <li>Automated daily drift monitoring for endpoint catalogs is listed as a USD monthly plan. No monitor is running in this build, and no real payment flow is enabled.</li>
     <li>Free Lightning preflight, a ${prices.advancedSats}-sat advanced verification, a ${prices.liveTestSats}-sat live test, and ${prices.deepDiagnosticsSats}-sat deep diagnostics.</li>
   </ul>
   <h2>Experimental prices</h2>

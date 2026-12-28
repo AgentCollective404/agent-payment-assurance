@@ -37,14 +37,28 @@ describe("MCP", () => {
     });
     expect(listed.statusCode).toBe(200);
     const names = toolNames(listed.body);
-    expect(names).toEqual(expect.arrayContaining(["scan_endpoint", "start_simulator_run", "get_readiness_report"]));
+    expect(names).toEqual(expect.arrayContaining(["scan_endpoint", "check_catalog_drift", "start_simulator_run", "get_readiness_report"]));
+    const initialized = init.body.includes("data:") ? JSON.parse(init.body.split("data:").at(-1) ?? "{}") : JSON.parse(init.body);
+    expect(initialized.result?.instructions ?? "").toContain("check_catalog_drift");
+    expect(initialized.result?.instructions ?? "").toContain("scan_endpoint");
+    expect(initialized.result?.instructions ?? "").toContain("HTTP 402");
     const tools = listedTools(listed.body);
     const scan = tools.find((tool) => tool.name === "scan_endpoint");
+    const drift = tools.find((tool) => tool.name === "check_catalog_drift");
     const start = tools.find((tool) => tool.name === "start_simulator_run");
     const report = tools.find((tool) => tool.name === "get_readiness_report");
+    expect(scan?.description ?? "").toContain("x402");
+    expect(scan?.description ?? "").toContain("L402");
+    expect(drift?.description ?? "").toContain("drift_detected");
+    expect(drift?.annotations?.readOnlyHint).toBe(true);
     expect(scan?.inputSchema.properties?.url?.description).toBe(
-      "Full http(s) URL of the endpoint to check for a well-formed HTTP 402 / L402 payment challenge.",
+      "Full http(s) URL of an x402 or L402 HTTP 402 endpoint to check for a well-formed payment challenge.",
     );
+    expect(drift?.inputSchema.properties?.url?.description).toContain("HTTP 402");
+    expect(drift?.inputSchema.properties?.expected_amount?.description).toContain("expected price");
+    expect(drift?.inputSchema.properties?.expected_network?.description).toContain("network");
+    expect(drift?.inputSchema.properties?.expected_asset?.description).toContain("asset");
+    expect(drift?.inputSchema.properties?.catalog_url?.description).toContain("catalog");
     expect(start?.inputSchema.properties?.spend_limit_msat?.description).toBe(
       "Maximum simulated spend for this lab run, in millisatoshis (1 to 100,000,000,000).",
     );
@@ -125,6 +139,8 @@ describe("MCP", () => {
 
 type ListedTool = {
   name: string;
+  description?: string;
+  annotations?: { readOnlyHint?: boolean };
   inputSchema: {
     properties?: Record<string, { description?: string; items?: { description?: string } }>;
   };

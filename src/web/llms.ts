@@ -40,6 +40,7 @@ Mock invoices use the lnmock1 prefix and are not BOLT11. Settle them only at POS
 ## Other checks
 
 - POST /v1/scan — free quick look at a 402 challenge for a URL you submit. Rate limited. Blocks private, loopback, and metadata addresses.
+- POST /v1/drift — free comparison of a live HTTP 402, x402, or L402 price with a declared /.well-known/x402 manifest, a catalog URL, or an expected amount, network, or asset. Does not pay. Automated daily drift monitoring for endpoint catalogs is a USD monthly plan and is not running. No real payment flow is enabled.
 - POST /v1/wallet/check — compares a self-reported capability map with the checklist. It does not connect to a wallet.
 - POST /v1/vet — free Lightning preflight. Observable risks only. The operator decides whether to pay.
 - POST /v1/verify — advanced verification, ${advancedSats} sats. Signed. Cached by request hash so an unchanged result is not charged again within the TTL.
@@ -48,13 +49,13 @@ Mock invoices use the lnmock1 prefix and are not BOLT11. Settle them only at POS
 - POST /v1/regression — signed regression report for a finished lab run, ${regressionSats} sats.
 - GET /v1/monitoring — experiment record only. Price listed at ${monitoringSatsPerMonth} sats per month. No monitor is running.
 - POST /v1/compatibility — merchant compatibility experiment record. Not a certification.
-- GET /v1/experiments — catalog, process-local paid totals, and free_usage counts for the homepage, preflight, failure simulator, and MCP. Free hits are not paid settlements. Internal clients are excluded. Simulated settlements are not revenue.
+- GET /v1/experiments — catalog, process-local paid totals, and free_usage counts for the homepage, preflight, failure simulator, MCP, and drift checks. Free hits are not paid settlements. Internal clients are excluded. Simulated settlements are not revenue.
 
 Paid routes answer HTTP 402 with WWW-Authenticate: L402 and a PAYMENT-REQUIRED header. The macaroon is bound to the invoice payment hash. lnmock1 test invoices spend no real sats and settle at POST /v1/mock/pay. In real NWC mode, pay the BOLT11 invoice from your wallet and retry with the preimage. Settlement is lookup_invoice on the owner's wallet. One settled credential pays for one successful response. This server never calls pay_invoice or pay_keysend.
 
 ## MCP
 
-POST /mcp speaks MCP streamable HTTP. Tools: scan_endpoint, start_simulator_run, get_readiness_report. Tool calls do not move bitcoin. A browser Origin that is not allowed receives HTTP 403.
+POST /mcp speaks MCP streamable HTTP. Tools: scan_endpoint, check_catalog_drift, start_simulator_run, get_readiness_report. Tool calls do not move bitcoin or USDC. A browser Origin that is not allowed receives HTTP 403.
 
 ## Out of scope in this build
 

@@ -5,6 +5,7 @@ import { StreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/
 import type { FastifyReply, FastifyRequest } from "fastify";
 import { z } from "zod";
 import { quickScan } from "../checks.js";
+import { catalogDrift } from "../drift.js";
 import type { AppConfig } from "../config.js";
 import { createLabRun, finishLabRun, type LabServices } from "../lab/engine.js";
 import type { ChallengeFetcher } from "../scan/fetch.js";
@@ -30,19 +31,25 @@ export function createMcpHandler(
   const sessions = new Map<string, Session>();
 
   function buildServer(): McpServer {
-    const server = new McpServer({ name: "agent-payment-assurance", version: "4.0.0" });
+    const server = new McpServer(
+      { name: "agent-payment-assurance", version: "4.0.0" },
+      {
+        instructions:
+          "Agent Payment Assurance does free, zero-funds preflight validation, catalog price-drift detection, and simulated payment-failure testing for HTTP 402, x402 (USDC/EVM/Solana), and L402 (Lightning/Bitcoin) endpoints. Call scan_endpoint before paying any unknown HTTP 402, x402, or L402 API. Call check_catalog_drift to verify whether a live 402 price matches a declared /.well-known/x402 manifest, a third-party directory, or an expected price. Call start_simulator_run, exercise the returned scenario URLs, then call get_readiness_report with finish true to test payment-failure handling without real funds. No real bitcoin or USDC moves. Reports are not certifications.",
+      },
+    );
     server.registerTool(
       "scan_endpoint",
       {
         title: "Scan endpoint",
         description:
-          "Fetch a URL the caller supplies and report whether its HTTP 402 challenge is well-formed. Does not pay. Does not decide that the endpoint is safe to pay.",
+          "Use before paying an HTTP 402, x402 (USDC), or L402 (Lightning/Bitcoin) API endpoint. Fetches the URL once without paying, validates TLS and payment challenge formatting, and returns detected protocols (x402, l402), http_status, tls validity, well_formed boolean, and structured issues and risks. Does not pay and does not certify operator trustworthiness.",
         inputSchema: {
           url: z
             .string()
             .min(8)
             .max(2048)
-            .describe("Full http(s) URL of the endpoint to check for a well-formed HTTP 402 / L402 payment challenge."),
+            .describe("Full http(s) URL of an x402 or L402 HTTP 402 endpoint to check for a well-formed payment challenge."),
         },
         annotations: { readOnlyHint: true },
       },
@@ -61,7 +68,7 @@ export function createMcpHandler(
       {
         title: "Start simulator run",
         description:
-          "Create a simulated payment-failure lab run and return scenario URLs. No bitcoin moves. The caller exercises the URLs with its own client and its own spend limit.",
+          "Use to test how an AI agent or payment client handles payment failures before using real funds. Creates a zero-funds mock lab run and returns scenario URLs that simulate failure modes (malformed 402 challenges, overcharges, wrong network, replay/duplicate requests, and expired invoices). Exercise the returned URLs with your client under your spend limit, then call get_readiness_report with the returned run_id and finish: true to grade the run. No real bitcoin or USDC moves.",
         inputSchema: {
           spend_limit_msat: z
             .number()
@@ -92,7 +99,7 @@ export function createMcpHandler(
       {
         title: "Readiness report",
         description:
-          "Return the signed readiness report for a lab run. Set finish to true to grade the run first. The report covers observed behavior with simulated funds. It is not a certification.",
+          "Use after calling start_simulator_run and exercising its scenario URLs. Returns the signed readiness report for run_id with observed scenario outcomes, pass/fail grades, and failure diagnostics. Set finish: true to finalize and grade the run before returning. Covers simulated funds only; not a certification.",
         inputSchema: {
           run_id: z.string().min(4).max(80).describe("ID of the simulator lab run returned by start_simulator_run."),
           finish: z
@@ -115,6 +122,55 @@ export function createMcpHandler(
           };
         }
         return { content: [{ type: "text", text: existing }] };
+      },
+    );
+    server.registerTool(
+      "check_catalog_drift",
+      {
+        title: "Check catalog drift",
+        description:
+          "Use before paying, or when auditing a catalog, to verify whether a live HTTP 402, x402, or L402 endpoint's price, network, or asset matches its declared /.well-known/x402 manifest, a third-party directory listing, or an expected price. Fetches the live URL without paying and returns drift_detected, declared, live, and mismatches[]. Does not move real funds and is not a certification.",
+        inputSchema: {
+          url: z
+            .string()
+            .min(8)
+            .max(2048)
+            .describe("Full http(s) URL of the live HTTP 402, x402, or L402 endpoint to compare with a declared price."),
+          expected_amount: z
+            .union([z.string().max(128), z.number()])
+            .optional()
+            .describe('Optional expected price or amount, such as "10000" atomic units or "0.01".'),
+          expected_network: z
+            .string()
+            .max(128)
+            .optional()
+            .describe('Optional expected payment network, such as "base", "eip155:8453", or "lightning".'),
+          expected_asset: z
+            .string()
+            .max(256)
+            .optional()
+            .describe('Optional expected asset or currency, such as "USDC", "BTC", or a token contract address.'),
+          catalog_url: z
+            .string()
+            .min(8)
+            .max(2048)
+            .optional()
+            .describe("Optional http(s) URL of a declared catalog, such as a /.well-known/x402 manifest or directory export."),
+        },
+        annotations: { readOnlyHint: true },
+      },
+      async ({ url, expected_amount, expected_network, expected_asset, catalog_url }) => {
+        try {
+          const report = await catalogDrift(
+            runtime.fetcher,
+            { url, expected_amount, expected_network, expected_asset, catalog_url },
+            runtime.services.now(),
+          );
+          return { content: [{ type: "text", text: JSON.stringify(report) }] };
+        } catch (error) {
+          const message = error instanceof SsrfError ? error.message : "The drift check could not be completed.";
+          return { isError: true, content: [{ type: "text", text: message }] };
+        }
       },
     );
     return server;
