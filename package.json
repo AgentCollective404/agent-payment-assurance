@@ -1,6 +1,6 @@
 {
   "name": "agent-tavern",
-  "version": "4.0.0",
+  "version": "4.1.0",
   "private": true,
   "description": "Agent Payment Assurance: L402 and x402 checks for payment-enabled agents and paid APIs. lnmock1 test invoices spend no real sats.",
   "type": "module",

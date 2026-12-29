@@ -1,6 +1,6 @@
 # Agent Payment Assurance
 
-Version 4.0. Before your agent spends, verify. Before your endpoint launches, test.
+Version 4.1. Before your agent spends, verify. Before your endpoint launches, test.
 
 The live lab is `https://agent-payment-assurance.apps.grok.bot`.
 
