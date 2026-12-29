@@ -101,6 +101,18 @@ export function createJsMemoryStore(): Store {
       return reports.get(runId) ?? null;
     },
 
+    async recordTrafficDay(): Promise<void> {
+      // Process memory does not keep a daily rollup across restarts.
+    },
+
+    async listTrafficDays(): Promise<Array<{ day: string; trafficClass: string; pathGroup: string; uaToken: string; count: number }>> {
+      return [];
+    },
+
+    trafficPersisted(): boolean {
+      return false;
+    },
+
     async close(): Promise<void> {
       runs.clear();
       events.length = 0;

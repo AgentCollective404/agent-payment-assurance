@@ -256,6 +256,31 @@ export async function createPostgresStore(databaseUrl: string): Promise<Store> {
       return rows[0]?.body ?? null;
     },
 
+    async recordTrafficDay(row: { day: string; trafficClass: string; pathGroup: string; uaToken: string }): Promise<void> {
+      await pool.query(
+        `INSERT INTO traffic_daily (day, class, path_group, ua_token, count) VALUES ($1, $2, $3, $4, 1)
+         ON CONFLICT (day, class, path_group, ua_token) DO UPDATE SET count = traffic_daily.count + 1`,
+        [row.day, row.trafficClass, row.pathGroup, row.uaToken],
+      );
+    },
+
+    async listTrafficDays(): Promise<Array<{ day: string; trafficClass: string; pathGroup: string; uaToken: string; count: number }>> {
+      const result = await pool.query<{ day: string; class: string; path_group: string; ua_token: string; count: number }>(
+        "SELECT day, class, path_group, ua_token, count FROM traffic_daily",
+      );
+      return result.rows.map((row) => ({
+        day: row.day,
+        trafficClass: row.class,
+        pathGroup: row.path_group,
+        uaToken: row.ua_token,
+        count: row.count,
+      }));
+    },
+
+    trafficPersisted(): boolean {
+      return true;
+    },
+
     async close(): Promise<void> {
       await pool.end();
     },
