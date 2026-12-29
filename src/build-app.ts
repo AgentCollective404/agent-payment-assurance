@@ -669,6 +669,12 @@ export async function buildApp(input: BuildInput): Promise<FastifyInstance> {
       amount: String(Math.round(config.x402.verifyPriceUsd * 1_000_000)),
       asset: USDC[config.x402.network].asset,
       payTo: config.x402.payTo,
+      maxTimeoutSeconds: 60,
+      extra: {
+        name: USDC[config.x402.network].name,
+        version: USDC[config.x402.network].version,
+        assetTransferMethod: "eip3009",
+      },
     };
     const facilitator = input.x402Facilitator ?? httpFacilitator(config.x402.facilitatorUrl);
     const verified = payload ? await facilitator.verify(payload, requirements) : { isValid: false };
