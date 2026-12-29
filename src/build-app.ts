@@ -54,6 +54,13 @@ import { assertReceiveOnly, NwcProvider, type NwcWalletInfo } from "./payments/n
 import type { ReceiveOnlyNwc } from "./payments/nwc-client.js";
 import { MockProvider, type PaymentProvider } from "./payments/provider.js";
 import { parseAuthorizationHeader, parsePaymentSignatureHeader } from "./payments/x402.js";
+import {
+  decodePaymentSignature,
+  httpFacilitator,
+  paymentRequiredHeader,
+  USDC,
+  type Facilitator,
+} from "./payments/x402-base.js";
 import { openApiDocument } from "./openapi.js";
 import { publicJwk, publicKeyHex, publicKeyOf, signDocument, signingKid, verifyDocument } from "./reports/signing.js";
 import { createSafeFetcher, type ChallengeFetcher } from "./scan/fetch.js";
@@ -74,6 +81,7 @@ export type BuildInput = {
   mcpMaxSessions?: number;
   nwc?: ReceiveOnlyNwc;
   nwcInfo?: NwcWalletInfo;
+  x402Facilitator?: Facilitator;
 };
 
 const runBody = z.object({
@@ -256,9 +264,19 @@ export async function buildApp(input: BuildInput): Promise<FastifyInstance> {
     if (reply.statusCode === 402) await noteFunnel(request, "payment_challenges");
     const path = request.url.split("?")[0] ?? request.url;
     const paidPath = path === "/v1/verify" || path === "/v1/diagnostics" || path === "/v1/live-test" || path === "/v1/regression";
-    if (paidPath && reply.statusCode === 200 && (request.headers.authorization || request.headers["payment-signature"])) {
-      // Mock and testnet settlements are test activity, not commercial revenue.
-      await noteFunnel(request, "payment", 0, "test");
+    if (paidPath && reply.statusCode === 200 && config.x402.enabled && request.headers["payment-signature"]) {
+      // Testnet USDC settlements are test activity, not commercial revenue.
+      await noteFunnel(request, "payment_usdc", Math.round(config.x402.verifyPriceUsd * 1_000_000), "test");
+    } else if (paidPath && reply.statusCode === 200 && request.headers.authorization) {
+      const msat =
+        path === "/v1/diagnostics"
+          ? config.prices.deepDiagnosticsSats * 1000
+          : path === "/v1/live-test"
+            ? config.prices.liveTestSats * 1000
+            : path === "/v1/regression"
+              ? config.prices.regressionSats * 1000
+              : config.prices.advancedSats * 1000;
+      await noteFunnel(request, "payment_lightning", msat, "test");
     }
   });
 
@@ -494,7 +512,13 @@ export async function buildApp(input: BuildInput): Promise<FastifyInstance> {
       await recordUse(request, { experiment: "advanced_verification", amountMsat: 0, simulated: false, requestHash, paymentHash: null, cached: true });
       return { cached: true, charged: false, report: cached };
     }
-    const paid = await takePayment(provider, services, config, runtime, request, reply, "advanced_verification", config.prices.advancedSats, body);
+    if (config.x402.enabled) {
+      const settled = await settleX402(request, reply, body.url);
+      if (!settled) return;
+    }
+    const paid = config.x402.enabled
+      ? { paymentHash: "x402", amountMsat: 0 }
+      : await takePayment(provider, services, config, runtime, request, reply, "advanced_verification", config.prices.advancedSats, body);
     if (!paid) return;
     const prior = (await input.store.listExperiments()).filter((row) => row.requestHash === requestHash).length;
     const report = await advancedVerificationReport(
@@ -618,6 +642,63 @@ export async function buildApp(input: BuildInput): Promise<FastifyInstance> {
     real_payments: real,
     funnel: await funnelSnapshot(),
   }));
+
+  async function settleX402(
+    request: FastifyRequest,
+    reply: FastifyReply,
+    resourcePath: string,
+  ): Promise<boolean> {
+    const description =
+      "Use this when you are about to pay an unknown HTTP 402, x402, or L402 API and need a signed verification of one response.";
+    const resourceUrl = `${config.publicBaseUrl ?? "https://agent-payment-assurance.apps.grok.bot"}${resourcePath.startsWith("/") ? "" : "/"}${resourcePath}`;
+    const header = paymentRequiredHeader({
+      settings: {
+        enabled: true,
+        network: config.x402.network,
+        payTo: config.x402.payTo,
+        facilitatorUrl: config.x402.facilitatorUrl,
+        verifyPriceUsd: config.x402.verifyPriceUsd,
+        diagnosticsPriceUsd: config.x402.diagnosticsPriceUsd,
+      },
+      resourceUrl: `${config.publicBaseUrl ?? "https://agent-payment-assurance.apps.grok.bot"}/v1/verify`,
+      priceUsd: config.x402.verifyPriceUsd,
+      description,
+    });
+    const signature = headerString(request.headers["payment-signature"]);
+    if (!signature) {
+      reply.code(402).header("PAYMENT-REQUIRED", header).send({
+        error: "PAYMENT-SIGNATURE header is required",
+        x402Version: 2,
+      });
+      return false;
+    }
+    const payload = decodePaymentSignature(signature);
+    const requirements = {
+      scheme: "exact",
+      network: USDC[config.x402.network].network,
+      amount: String(Math.round(config.x402.verifyPriceUsd * 1_000_000)),
+      asset: USDC[config.x402.network].asset,
+      payTo: config.x402.payTo,
+      maxTimeoutSeconds: 60,
+      extra: {
+        name: USDC[config.x402.network].name,
+        version: USDC[config.x402.network].version,
+        assetTransferMethod: "eip3009",
+      },
+    };
+    const facilitator = input.x402Facilitator ?? httpFacilitator(config.x402.facilitatorUrl);
+    const verified = payload ? await facilitator.verify(payload, requirements) : { isValid: false };
+    if (!verified.isValid) {
+      reply.code(402).header("PAYMENT-REQUIRED", header).send({ error: verified.invalidReason ?? "payment invalid", x402Version: 2 });
+      return false;
+    }
+    const settled = await facilitator.settle(payload, requirements);
+    if (!settled.success) {
+      reply.code(402).header("PAYMENT-REQUIRED", header).send({ error: settled.errorReason ?? "settlement failed", x402Version: 2 });
+      return false;
+    }
+    return true;
+  }
 
   async function funnelSnapshot(): Promise<Record<string, unknown>> {
     const daily = (await input.store.listFunnelDays()).flatMap((row) => {
