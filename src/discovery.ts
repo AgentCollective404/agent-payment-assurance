@@ -23,7 +23,7 @@ export function registryServer(): Record<string, unknown> {
   return {
     $schema: "https://static.modelcontextprotocol.io/schemas/2025-12-11/server.schema.json",
     name: "io.github.AgentCollective404/agent-payment-assurance",
-    title: "Agent Payment Assurance",
+    title: "Agent Assurance",
     description: REGISTRY_DESCRIPTION,
     version: APP_VERSION,
     websiteUrl: PUBLIC_ORIGIN,
@@ -52,7 +52,7 @@ export function serverCard(): Record<string, unknown> {
   return {
     $schema: "https://static.modelcontextprotocol.io/schemas/v1/server-card.schema.json",
     name: "io.github.AgentCollective404/agent-payment-assurance",
-    title: "Agent Payment Assurance",
+    title: "Agent Assurance",
     description: REGISTRY_DESCRIPTION,
     version: APP_VERSION,
     websiteUrl: PUBLIC_ORIGIN,

@@ -42,6 +42,8 @@ describe("MCP", () => {
     expect(initialized.result?.instructions ?? "").toContain("check_catalog_drift");
     expect(initialized.result?.instructions ?? "").toContain("scan_endpoint");
     expect(initialized.result?.instructions ?? "").toContain("HTTP 402");
+    expect(initialized.result?.instructions ?? "").toContain("Agent Assurance");
+    expect(initialized.result?.instructions ?? "").not.toContain("Agent Payment Assurance");
     const tools = listedTools(listed.body);
     const scan = tools.find((tool) => tool.name === "scan_endpoint");
     const drift = tools.find((tool) => tool.name === "check_catalog_drift");

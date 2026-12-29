@@ -3,9 +3,9 @@ name: agent-payment-assurance
 description: Preflight unknown HTTP 402, L402, and x402 endpoints before spending sats or other funds, and test 402 payment-client error handling with a free mock lab. Use before paying an unknown Payment Required challenge, when a merchant returns L402 or x402, or when exercising expired invoices, malformed challenges, over-cap prices, timeouts, paid-but-not-delivered, and credential reuse.
 ---
 
-# Agent Payment Assurance
+# Agent Assurance
 
-Before your agent spends, verify. Before your endpoint launches, test.
+Check whether an API or tool result can be trusted before your agent acts on it.
 
 Live lab: `https://agent-payment-assurance.apps.grok.bot`
 

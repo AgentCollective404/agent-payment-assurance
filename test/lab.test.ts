@@ -162,7 +162,7 @@ describe("kill switch and discovery", () => {
     expect(run.statusCode).toBe(503);
     const page = await harness.app.inject({ method: "GET", url: "/" });
     expect(page.statusCode).toBe(200);
-    expect(page.body).toContain("Before your agent spends, verify.");
+    expect(page.body).toContain("Check whether an API or tool result can be trusted before your agent acts on it.");
     await harness.close();
   });
 

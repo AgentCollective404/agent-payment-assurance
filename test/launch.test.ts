@@ -60,9 +60,19 @@ describe("payment gate", () => {
     expect(first.json().charged).toBe(true);
     expect(first.json().report.report_type).toBe("agent-tavern.verification.v1");
     expect(first.json().report.disclaimer).toContain("not a certification");
-    const second = await app.inject({ method: "POST", url: "/v1/verify", payload: { url: "https://example.com/paid" } });
+    const unpaidRepeat = await app.inject({ method: "POST", url: "/v1/verify", payload: { url: "https://example.com/paid" } });
+    expect(unpaidRepeat.statusCode).toBe(402);
+    const challengeAgain = unpaidRepeat.json().l402;
+    const paidAgain = await app.inject({ method: "POST", url: "/v1/mock/pay", payload: { invoice: challengeAgain.invoice } });
+    const second = await app.inject({
+      method: "POST",
+      url: "/v1/verify",
+      payload: { url: "https://example.com/paid" },
+      headers: { authorization: `L402 ${challengeAgain.macaroon}:${paidAgain.json().preimage}` },
+    });
+    expect(second.statusCode).toBe(200);
     expect(second.json().cached).toBe(true);
-    expect(second.json().charged).toBe(false);
+    expect(second.json().charged).toBe(true);
     const totals = await app.inject({ method: "GET", url: "/v1/experiments" });
     expect(totals.json().totals.external_settled_msat).toBe(0);
     expect(totals.json().totals.simulated_excluded_msat).toBeGreaterThan(0);

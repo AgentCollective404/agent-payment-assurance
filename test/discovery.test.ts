@@ -10,7 +10,8 @@ describe("agent discovery", () => {
     expect(llms.statusCode).toBe(200);
     expect(llms.headers["content-type"]).toMatch(/text\/plain/);
     expect(llms.headers["cache-control"]).toContain("public");
-    expect(llms.body.startsWith("# Agent Payment Assurance")).toBe(true);
+    expect(llms.body.startsWith("# Agent Assurance")).toBe(true);
+    expect(llms.body).toContain("trusted before your agent acts");
     expect(llms.body).toContain("Use this when");
     expect(llms.body).toContain("scan_endpoint");
     expect(llms.body).toContain("check_catalog_drift");
@@ -40,6 +41,7 @@ describe("agent discovery", () => {
     expect(manifest.headers["content-type"]).toMatch(/application\/json/);
     expect(manifest.json()).toMatchObject({
       name: "io.github.AgentCollective404/agent-payment-assurance",
+      title: "Agent Assurance",
       version: "4.1.0",
       websiteUrl: "https://agent-payment-assurance.apps.grok.bot",
     });
@@ -66,6 +68,7 @@ describe("agent discovery", () => {
 
     const openapi = await harness.app.inject({ method: "GET", url: "/openapi.json" });
     expect(openapi.json().openapi).toBe("3.1.0");
+    expect(openapi.json().info.title).toBe("Agent Assurance");
     expect(openapi.json().info.version).toBe("4.1.0");
     expect(openapi.json().paths["/v1/vet"].post.summary.startsWith("Use this when")).toBe(true);
     expect(openapi.json().paths["/v1/drift"].post.summary.startsWith("Use this when")).toBe(true);

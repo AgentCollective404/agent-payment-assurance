@@ -23,12 +23,15 @@ import {
 } from "./traffic.js";
 import {
   FunnelCounter,
+  anonymousClientKey,
   discoverDocument,
   discoveryHit,
+  executionClientId,
   freeExecution,
   pricingDocument,
   renderDashboard,
   requestBucket,
+  toolSelection,
   type FunnelBucket,
   type FunnelDayRow,
   type PayerDayRow,
@@ -254,13 +257,36 @@ export async function buildApp(input: BuildInput): Promise<FastifyInstance> {
     if (classified.trafficClass === "ai_crawler" || classified.trafficClass === "search_crawler") {
       await noteFunnel(request, "ai_crawler_visits");
     }
-    if (discoveryHit(request.method, request.url, request.body)) await noteFunnel(request, "tool_discovery");
+    if (discoveryHit(request.method, request.url, request.body)) {
+      await noteFunnel(request, "tool_discovery");
+      await noteFunnel(request, "independent_discovery");
+    }
     if ((request.url.split("?")[0] ?? request.url) === "/pricing.json") await noteFunnel(request, "pricing_requests");
     const execution = freeExecution(request.method, request.url, request.body);
     if (execution?.kind === "vet") await noteFunnel(request, "free_vet");
     if (execution?.kind === "drift") await noteFunnel(request, "free_drift");
     if (execution?.kind === "simulator") await noteFunnel(request, "free_simulator");
     if (execution?.kind === "mcp") await noteFunnel(request, `mcp:${execution.tool ?? "unknown"}`);
+    const selected = toolSelection(request.method, request.url, request.body);
+    if (selected) {
+      const metric = selected.kind === "mcp" ? `tool_sel:mcp:${selected.tool ?? "unknown"}` : `tool_sel:${selected.kind}`;
+      await noteFunnel(request, metric);
+      if (reply.statusCode >= 200 && reply.statusCode < 300) {
+        await noteFunnel(request, "successful_executions");
+        const clientKey = anonymousClientKey(request.headers);
+        if (clientKey) {
+          const bucket = requestBucket(request.headers, config.internalClients);
+          const day = utcDay(now());
+          funnel.noteExecutionClient(bucket, clientKey, day);
+          try {
+            await input.store.recordPayerDay({ day, payerId: executionClientId(clientKey), bucket });
+          } catch (error) {
+            const message = error instanceof Error ? error.message : "execution client rollup failed";
+            request.log.warn({ err: message }, "execution client rollup skipped");
+          }
+        }
+      }
+    }
     if (reply.statusCode === 402) await noteFunnel(request, "payment_challenges");
     const path = request.url.split("?")[0] ?? request.url;
     const paidPath = path === "/v1/verify" || path === "/v1/diagnostics" || path === "/v1/live-test" || path === "/v1/regression";
@@ -507,11 +533,6 @@ export async function buildApp(input: BuildInput): Promise<FastifyInstance> {
     const body = parseBody(urlBody, request.body);
     assertPublicHttpUrl(body.url);
     const requestHash = hashRequestBody({ url: body.url, tier: "advanced" });
-    const cached = verifyCache.get(requestHash, now().getTime());
-    if (cached) {
-      await recordUse(request, { experiment: "advanced_verification", amountMsat: 0, simulated: false, requestHash, paymentHash: null, cached: true });
-      return { cached: true, charged: false, report: cached };
-    }
     if (config.x402.enabled) {
       const settled = await settleX402(request, reply, body.url);
       if (!settled) return;
@@ -520,6 +541,18 @@ export async function buildApp(input: BuildInput): Promise<FastifyInstance> {
       ? { paymentHash: "x402", amountMsat: 0 }
       : await takePayment(provider, services, config, runtime, request, reply, "advanced_verification", config.prices.advancedSats, body);
     if (!paid) return;
+    const cached = verifyCache.get(requestHash, now().getTime());
+    if (cached) {
+      await recordUse(request, {
+        experiment: "advanced_verification",
+        amountMsat: paid.amountMsat,
+        simulated: !real,
+        requestHash,
+        paymentHash: paid.paymentHash,
+        cached: true,
+      });
+      return { cached: true, charged: true, report: cached };
+    }
     const prior = (await input.store.listExperiments()).filter((row) => row.requestHash === requestHash).length;
     const report = await advancedVerificationReport(
       fetcher,
@@ -546,10 +579,20 @@ export async function buildApp(input: BuildInput): Promise<FastifyInstance> {
     const existing = await input.store.getReport(body.run_id);
     if (!existing) throw new HttpError(404, "Report not ready", "Finish the lab run before requesting a regression report.");
     const requestHash = hashRequestBody({ run_id: body.run_id, tier: "regression" });
-    const cached = verifyCache.get(requestHash, now().getTime());
-    if (cached) return { cached: true, charged: false, report: cached };
     const paid = await takePayment(provider, services, config, runtime, request, reply, "regression_report", config.prices.regressionSats, body);
     if (!paid) return;
+    const cached = verifyCache.get(requestHash, now().getTime());
+    if (cached) {
+      await recordUse(request, {
+        experiment: "regression_report",
+        amountMsat: paid.amountMsat,
+        simulated: !real,
+        requestHash,
+        paymentHash: paid.paymentHash,
+        cached: true,
+      });
+      return { cached: true, charged: true, report: cached };
+    }
     const report = await signDocument(
       {
         report_type: "agent-tavern.regression.v1",
@@ -906,9 +949,9 @@ function discoveryAllowed(method: string, url: string): boolean {
 
 function jsonOverview(config: AppConfig): Record<string, unknown> {
   return {
-    name: "Agent Payment Assurance",
+    name: "Agent Assurance",
     version: APP_VERSION,
-    tagline: "Before your agent spends, verify. Before your endpoint launches, test.",
+    tagline: "Check whether an API or tool result can be trusted before your agent acts on it.",
     simulated_funds: !realPaymentsActive(config),
     real_funds: realPaymentsActive(config),
     docs: { openapi: "/openapi.json", llms: "/llms.txt", signing_key: "/v1/signing-key", mcp: "/mcp" },

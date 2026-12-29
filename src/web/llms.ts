@@ -4,9 +4,9 @@ import { publicHttpsBase } from "../public-url.js";
 
 export function renderLlms(config: AppConfig): string {
   const docsBase = publicHttpsBase(config) ?? PUBLIC_ORIGIN;
-  return `# Agent Payment Assurance
+  return `# Agent Assurance
 
-> Free preflight, catalog price-drift checks, and a mock payment-failure lab for HTTP 402, x402, and L402 APIs. No wallet is required, and no real funds move.
+> Check whether an API or tool result can be trusted before your agent acts on it. Free preflight, catalog price-drift checks, and a mock payment-failure lab for HTTP 402, x402, and L402 APIs. No wallet is required, and no real funds move.
 
 Base URL: ${docsBase}/
 
@@ -14,6 +14,7 @@ Version ${APP_VERSION}. All checks below are free. Real payments are off. Mock i
 
 ## Use this when
 
+- Use this when you need to check whether an API or tool result can be trusted before your agent acts on it.
 - Use this when you are about to pay an unknown HTTP 402, x402 (USDC), or L402 (Lightning/Bitcoin) API. Call \`POST /v1/vet\` or MCP \`scan_endpoint\` first.
 - Use this when you are auditing catalog price drift. Call \`POST /v1/drift\` or MCP \`check_catalog_drift\` to compare a live price, network, or asset with a declared \`/.well-known/x402\` manifest, a catalog, or an expected price.
 - Use this when you are testing payment-failure handling. Call MCP \`start_simulator_run\`, exercise the returned URLs, then call \`get_readiness_report\` with \`finish: true\`.
@@ -32,7 +33,7 @@ Streamable HTTP, no auth: ${PUBLIC_ORIGIN}/mcp
 - \`POST /v1/vet\`: free preflight of one caller-supplied URL. Does not pay.
 - \`POST /v1/drift\`: free declared-versus-live price check. Does not pay.
 - \`POST /v1/lab/runs\`: free simulator lab. Mock invoices only.
-- Experimental mock prices, settled only by the mock provider: deep diagnostics ${config.prices.deepDiagnosticsSats} sats.
+- Experimental prices, listed in USD first: advanced verification $${config.x402.verifyPriceUsd}, deep diagnostics $${config.x402.diagnosticsPriceUsd}. Lightning amounts are secondary: deep diagnostics ${config.prices.deepDiagnosticsSats} sats. Settled only by the mock provider while real payments are off.
 
 ## Docs
 

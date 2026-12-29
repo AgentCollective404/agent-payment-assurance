@@ -1,6 +1,6 @@
-# Agent Payment Assurance
+# Agent Assurance
 
-Version 4.1. Before your agent spends, verify. Before your endpoint launches, test.
+Version 4.1. Check whether an API or tool result can be trusted before your agent acts on it. Payment preflight, catalog drift, and the failure lab are features of that trust check.
 
 The live lab is `https://agent-payment-assurance.apps.grok.bot`.
 

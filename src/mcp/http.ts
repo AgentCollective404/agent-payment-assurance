@@ -36,7 +36,7 @@ export function createMcpHandler(
       { name: "agent-payment-assurance", version: APP_VERSION },
       {
         instructions:
-          "Agent Payment Assurance does free, zero-funds preflight validation, catalog price-drift detection, and simulated payment-failure testing for HTTP 402, x402 (USDC/EVM/Solana), and L402 (Lightning/Bitcoin) endpoints. Call scan_endpoint before paying any unknown HTTP 402, x402, or L402 API. Call check_catalog_drift to verify whether a live 402 price matches a declared /.well-known/x402 manifest, a third-party directory, or an expected price. Call start_simulator_run, exercise the returned scenario URLs, then call get_readiness_report with finish true to test payment-failure handling without real funds. No real bitcoin or USDC moves. Reports are not certifications.",
+          "Agent Assurance checks whether an API or tool result can be trusted before your agent acts on it. It does free, zero-funds preflight validation, catalog price-drift detection, and simulated payment-failure testing for HTTP 402, x402 (USDC/EVM/Solana), and L402 (Lightning/Bitcoin) endpoints. Call scan_endpoint before paying any unknown HTTP 402, x402, or L402 API. Call check_catalog_drift to verify whether a live 402 price matches a declared /.well-known/x402 manifest, a third-party directory, or an expected price. Call start_simulator_run, exercise the returned scenario URLs, then call get_readiness_report with finish true to test payment-failure handling without real funds. No real bitcoin or USDC moves. Reports are not certifications.",
       },
     );
     server.registerTool(

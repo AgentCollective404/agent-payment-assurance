@@ -1,9 +1,9 @@
 import { APP_VERSION, PUBLIC_ORIGIN } from "../version.js";
 
 export function renderSkill(): string {
-  return `# Agent Payment Assurance
+  return `# Agent Assurance
 
-Version ${APP_VERSION}. Free checks for AI agents that are about to call a paid HTTP API.
+Version ${APP_VERSION}. Check whether an API or tool result can be trusted before your agent acts on it. Free checks for AI agents that are about to call a paid HTTP API.
 
 Live server: ${PUBLIC_ORIGIN}
 MCP: ${PUBLIC_ORIGIN}/mcp (streamable HTTP, no auth)
