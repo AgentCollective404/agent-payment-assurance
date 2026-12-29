@@ -1,5 +1,6 @@
 import type { AppConfig } from "./config.js";
 import { publicHttpsBase } from "./public-url.js";
+import { APP_VERSION } from "./version.js";
 
 export function openApiDocument(config: AppConfig): Record<string, unknown> {
   const price = config.prices;
@@ -7,7 +8,7 @@ export function openApiDocument(config: AppConfig): Record<string, unknown> {
     openapi: "3.1.0",
     info: {
       title: "Agent Payment Assurance",
-      version: "4.0.0",
+      version: APP_VERSION,
       summary: "Payment assurance lab. The failure simulator uses lnmock1 test invoices. Paid-route mode is reported by /status.",
       description:
         "Test how a payment client behaves against controlled 402 challenges, and inspect payment challenges on URLs the caller submits. This server does not accept wallet seeds. Real payments stay off unless the operator sets both PAYMENT_PROVIDER=nwc and REAL_PAYMENTS_ENABLED=true.",
@@ -31,18 +32,18 @@ export function openApiDocument(config: AppConfig): Record<string, unknown> {
         }),
       },
       "/v1/scan": {
-        post: op("scan", "Fetch a caller-supplied URL and report whether its 402 challenge is well-formed. Free. Does not pay.", {
+        post: op("scan", "Use this when you need a free look at whether a caller-supplied URL returns a well-formed 402 challenge. Does not pay.", {
           requestBody: jsonBody({ $ref: "#/components/schemas/UrlRequest" }),
         }),
       },
       "/v1/drift": {
-        post: op("drift", "Compare a live HTTP 402, x402, or L402 price with a declared catalog or expected terms. Free. Does not pay.", {
+        post: op("drift", "Use this when auditing whether a live HTTP 402, x402, or L402 price matches a declared catalog or expected terms. Free. Does not pay.", {
           requestBody: jsonBody({ $ref: "#/components/schemas/DriftRequest" }),
         }),
       },
       "/v1/lab/scenarios": { get: op("scenarios", "Simulator scenario catalog.") },
       "/v1/lab/runs": {
-        post: op("createRun", "Create a simulator run and return scenario URLs. Simulated funds only.", {
+        post: op("createRun", "Use this when testing payment-failure handling. Creates a simulator run and returns scenario URLs. Simulated funds only.", {
           requestBody: jsonBody({ $ref: "#/components/schemas/CreateRun" }),
         }),
       },
@@ -67,7 +68,7 @@ export function openApiDocument(config: AppConfig): Record<string, unknown> {
         }),
       },
       "/v1/vet": {
-        post: op("preflight", "Free Lightning preflight. Observable risks only. Does not judge merchant trust.", {
+        post: op("preflight", "Use this when you are about to pay an unknown HTTP 402, x402, or L402 API. Free preflight. Does not pay.", {
           requestBody: jsonBody({ $ref: "#/components/schemas/UrlRequest" }),
         }),
       },

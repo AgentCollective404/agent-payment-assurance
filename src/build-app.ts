@@ -10,6 +10,9 @@ import { FreeUsageCounter, freeUsageKind, isInternalFreeUsage } from "./free-usa
 import { newId, sha256Hex } from "./ids.js";
 import { publicHttpsBase } from "./public-url.js";
 import { ICON_PNG } from "./web/icon.js";
+import { renderSkill } from "./web/skill.js";
+import { registryServer, renderRobots, serverCard, wellKnownServerCard } from "./discovery.js";
+import { APP_VERSION } from "./version.js";
 import type { Store } from "./db/types.js";
 import { EXTENSIONS } from "./extensions.js";
 import { containsWalletSecret, HttpError, problem, ProviderDisabledError, SsrfError } from "./http/errors.js";
@@ -235,6 +238,14 @@ export async function buildApp(input: BuildInput): Promise<FastifyInstance> {
       .send(renderLlms(config));
   });
 
+  app.get("/skill.md", async (_request, reply) => {
+    return reply
+      .header("cache-control", "public, max-age=300")
+      .header("access-control-allow-origin", "*")
+      .type("text/markdown; charset=utf-8")
+      .send(renderSkill());
+  });
+
   app.get("/openapi.json", async (_request, reply) => {
     return reply
       .header("cache-control", "public, max-age=300")
@@ -243,9 +254,32 @@ export async function buildApp(input: BuildInput): Promise<FastifyInstance> {
   });
 
   app.get("/robots.txt", async (_request, reply) => {
-    return reply.type("text/plain; charset=utf-8").send(
-      ["User-agent: *", "Allow: /", "Allow: /llms.txt", "Allow: /openapi.json", "Disallow: /v1/lab/", "Disallow: /v1/mock/", "Disallow: /mcp"].join("\n"),
-    );
+    return reply
+      .header("cache-control", "public, max-age=300")
+      .type("text/plain; charset=utf-8")
+      .send(renderRobots());
+  });
+
+  app.get("/.well-known/mcp.json", async (_request, reply) => {
+    return reply
+      .header("cache-control", "public, max-age=300")
+      .header("access-control-allow-origin", "*")
+      .type("application/json")
+      .send(registryServer());
+  });
+  app.get("/.well-known/mcp/server-card.json", async (_request, reply) => {
+    return reply
+      .header("cache-control", "public, max-age=300")
+      .header("access-control-allow-origin", "*")
+      .type("application/json")
+      .send(wellKnownServerCard());
+  });
+  app.get("/mcp/server-card", async (_request, reply) => {
+    return reply
+      .header("cache-control", "public, max-age=300")
+      .header("access-control-allow-origin", "*")
+      .type("application/mcp-server-card+json")
+      .send(serverCard());
   });
 
   app.get("/status", async () => statusBody(config, adapters, input.nwcInfo));
@@ -641,7 +675,20 @@ function statusOf(error: unknown): number {
 
 function discoveryAllowed(method: string, url: string): boolean {
   const path = url.split("?")[0] ?? url;
-  if (method === "GET" && (path === "/" || path === "/icon.png" || path === "/llms.txt" || path === "/openapi.json" || path === "/robots.txt")) return true;
+  if (
+    method === "GET" &&
+    (path === "/" ||
+      path === "/icon.png" ||
+      path === "/llms.txt" ||
+      path === "/skill.md" ||
+      path === "/openapi.json" ||
+      path === "/robots.txt" ||
+      path === "/mcp/server-card" ||
+      path === "/.well-known/mcp.json" ||
+      path === "/.well-known/mcp/server-card.json")
+  ) {
+    return true;
+  }
   if (method === "GET" && (path === "/status" || path === "/health" || path === "/v1/signing-key" || path === "/.well-known/jwks.json")) {
     return true;
   }
@@ -655,7 +702,7 @@ function discoveryAllowed(method: string, url: string): boolean {
 function jsonOverview(config: AppConfig): Record<string, unknown> {
   return {
     name: "Agent Payment Assurance",
-    version: "4.0.0",
+    version: APP_VERSION,
     tagline: "Before your agent spends, verify. Before your endpoint launches, test.",
     simulated_funds: !realPaymentsActive(config),
     real_funds: realPaymentsActive(config),
@@ -668,7 +715,7 @@ function statusBody(config: AppConfig, adapters: DisabledPaymentAdapter[], nwcIn
   const real = realPaymentsActive(config);
   return {
     service: "agent-payment-assurance",
-    version: "4.0.0",
+    version: APP_VERSION,
     lab_disabled: config.labDisabled,
     payments_disabled: config.paymentsDisabled,
     docs_base: publicHttpsBase(config),

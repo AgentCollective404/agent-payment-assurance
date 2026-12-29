@@ -15,6 +15,8 @@ export function renderLanding(config: AppConfig): string {
 <title>Agent Payment Assurance</title>
 <meta name="description" content="A test lab for AI agents that pay with Bitcoin Lightning HTTP 402 challenges. lnmock1 test invoices spend no real sats.">
 <link rel="describedby" href="/llms.txt">
+<link rel="alternate" type="text/plain" href="/llms.txt">
+<link rel="alternate" type="text/markdown" href="/skill.md">
 <link rel="icon" href="/icon.png" type="image/png">
 <style>
   :root { color-scheme: light; }
@@ -47,7 +49,7 @@ export function renderLanding(config: AppConfig): string {
 <main>
   <header>
     <div class="mark">Agent Payment Assurance</div>
-    <div class="stamp">Version 4.0</div>
+    <div class="stamp">Version 4.1</div>
   </header>
   <h1>Before your agent spends, verify.</h1>
   <p class="tag">Before your endpoint launches, test.</p>
@@ -75,7 +77,7 @@ export function renderLanding(config: AppConfig): string {
       <tr><td>Monitoring experiment (not running)</td><td>${prices.monitoringSatsPerMonth} sats/month</td></tr>
     </tbody>
   </table>
-  <p>Machine-readable docs: <a href="/llms.txt">llms.txt</a>, <a href="/openapi.json">OpenAPI</a>, <a href="/v1/signing-key">report signing key</a>, <a href="/status">status</a>. MCP is at <a href="/mcp"><code>/mcp</code></a>.</p>
+  <p>Machine-readable docs: <a href="/llms.txt">llms.txt</a>, <a href="/skill.md">skill.md</a>, <a href="/openapi.json">OpenAPI</a>, <a href="/v1/signing-key">report signing key</a>, <a href="/status">status</a>. MCP is at <a href="/mcp"><code>/mcp</code></a>.</p>
   <p class="tip">Optional tip: a tip is not part of any check. ${real ? "Paying a priced check pays the owner's wallet for that check only." : "lnmock1 test invoices spend no real sats."} A tip would not change a report, a score, or access to any endpoint.</p>
   <footer>United In Nature Ventures LLC · ${real ? "priced checks use the owner's receive-only wallet" : "lnmock1 test invoices spend no real sats"} · no custody</footer>
 </main>

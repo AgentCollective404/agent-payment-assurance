@@ -32,7 +32,10 @@ describe("public copy", () => {
     const llms = renderLlms(config);
     expect(html).toContain("Before your agent spends, verify.");
     expect(html).toContain("Before your endpoint launches, test.");
-    expect(html).toContain("Version 4.0");
+    expect(html).toContain("Version 4.1");
+    expect(html).toContain('href="/skill.md"');
+    expect(html).toContain('href="/llms.txt"');
+    expect(llms).toContain("Use this when");
     expect(html).toContain("Agent Payment Assurance");
     expect(html).toContain("lnmock1");
     expect(html).not.toContain("MOCK SETTLEMENT");

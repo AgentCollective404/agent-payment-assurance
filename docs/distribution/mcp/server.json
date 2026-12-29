@@ -1,10 +1,13 @@
 {
-  "name": "AgentCollective404/agent-payment-assurance",
-  "description": "Agent Payment Assurance lab and free 402 preflight at https://agent-payment-assurance.apps.grok.bot. lnmock1 test invoices spend no real sats. This file has not been submitted to a registry.",
-  "version": "4.0.0",
+  "$schema": "https://static.modelcontextprotocol.io/schemas/2025-12-11/server.schema.json",
+  "name": "io.github.AgentCollective404/agent-payment-assurance",
+  "title": "Agent Payment Assurance",
+  "description": "Free preflight for x402/L402 paid APIs: check 402 challenges, catch price drift, mock failure lab.",
+  "version": "4.1.0",
+  "websiteUrl": "https://agent-payment-assurance.apps.grok.bot",
   "repository": {
     "url": "https://github.com/AgentCollective404/agent-payment-assurance",
-    "source": "url"
+    "source": "github"
   },
   "icons": [
     {
