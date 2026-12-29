@@ -61,6 +61,20 @@ CREATE TABLE IF NOT EXISTS traffic_daily (
   count INTEGER NOT NULL,
   PRIMARY KEY (day, class, path_group, ua_token)
 );
+CREATE TABLE IF NOT EXISTS funnel_daily (
+  day TEXT NOT NULL,
+  bucket TEXT NOT NULL,
+  metric TEXT NOT NULL,
+  count INTEGER NOT NULL,
+  amount REAL NOT NULL,
+  PRIMARY KEY (day, bucket, metric)
+);
+CREATE TABLE IF NOT EXISTS payer_days (
+  day TEXT NOT NULL,
+  payer_id TEXT NOT NULL,
+  bucket TEXT NOT NULL,
+  PRIMARY KEY (day, payer_id, bucket)
+);
 `;
 
 export const POSTGRES_SCHEMA = `
@@ -125,5 +139,19 @@ CREATE TABLE IF NOT EXISTS traffic_daily (
   ua_token TEXT NOT NULL,
   count INTEGER NOT NULL,
   PRIMARY KEY (day, class, path_group, ua_token)
+);
+CREATE TABLE IF NOT EXISTS funnel_daily (
+  day TEXT NOT NULL,
+  bucket TEXT NOT NULL,
+  metric TEXT NOT NULL,
+  count INTEGER NOT NULL,
+  amount REAL NOT NULL,
+  PRIMARY KEY (day, bucket, metric)
+);
+CREATE TABLE IF NOT EXISTS payer_days (
+  day TEXT NOT NULL,
+  payer_id TEXT NOT NULL,
+  bucket TEXT NOT NULL,
+  PRIMARY KEY (day, payer_id, bucket)
 );
 `;

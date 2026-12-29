@@ -285,6 +285,40 @@ function openSqlite(path: string): Store {
       return true;
     },
 
+    async recordFunnelDay(row: { day: string; bucket: string; metric: string; count: number; amount: number }): Promise<void> {
+      sqlite
+        .prepare(
+          `INSERT INTO funnel_daily (day, bucket, metric, count, amount) VALUES (?, ?, ?, ?, ?)
+           ON CONFLICT(day, bucket, metric) DO UPDATE SET count = count + excluded.count, amount = amount + excluded.amount`,
+        )
+        .run(row.day, row.bucket, row.metric, row.count, row.amount);
+    },
+
+    async listFunnelDays(): Promise<Array<{ day: string; bucket: string; metric: string; count: number; amount: number }>> {
+      return sqlite.prepare("SELECT day, bucket, metric, count, amount FROM funnel_daily").all() as Array<{
+        day: string;
+        bucket: string;
+        metric: string;
+        count: number;
+        amount: number;
+      }>;
+    },
+
+    async recordPayerDay(row: { day: string; payerId: string; bucket: string }): Promise<void> {
+      sqlite
+        .prepare("INSERT OR IGNORE INTO payer_days (day, payer_id, bucket) VALUES (?, ?, ?)")
+        .run(row.day, row.payerId, row.bucket);
+    },
+
+    async listPayerDays(): Promise<Array<{ day: string; payerId: string; bucket: string }>> {
+      const rows = sqlite.prepare("SELECT day, payer_id, bucket FROM payer_days").all() as Array<{
+        day: string;
+        payer_id: string;
+        bucket: string;
+      }>;
+      return rows.map((row) => ({ day: row.day, payerId: row.payer_id, bucket: row.bucket }));
+    },
+
     async close(): Promise<void> {
       sqlite.close();
     },

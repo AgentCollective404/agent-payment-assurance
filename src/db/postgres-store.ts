@@ -281,6 +281,36 @@ export async function createPostgresStore(databaseUrl: string): Promise<Store> {
       return true;
     },
 
+    async recordFunnelDay(row: { day: string; bucket: string; metric: string; count: number; amount: number }): Promise<void> {
+      await pool.query(
+        `INSERT INTO funnel_daily (day, bucket, metric, count, amount) VALUES ($1, $2, $3, $4, $5)
+         ON CONFLICT (day, bucket, metric) DO UPDATE SET count = funnel_daily.count + EXCLUDED.count, amount = funnel_daily.amount + EXCLUDED.amount`,
+        [row.day, row.bucket, row.metric, row.count, row.amount],
+      );
+    },
+
+    async listFunnelDays(): Promise<Array<{ day: string; bucket: string; metric: string; count: number; amount: number }>> {
+      const result = await pool.query<{ day: string; bucket: string; metric: string; count: number; amount: number }>(
+        "SELECT day, bucket, metric, count, amount FROM funnel_daily",
+      );
+      return result.rows;
+    },
+
+    async recordPayerDay(row: { day: string; payerId: string; bucket: string }): Promise<void> {
+      await pool.query("INSERT INTO payer_days (day, payer_id, bucket) VALUES ($1, $2, $3) ON CONFLICT DO NOTHING", [
+        row.day,
+        row.payerId,
+        row.bucket,
+      ]);
+    },
+
+    async listPayerDays(): Promise<Array<{ day: string; payerId: string; bucket: string }>> {
+      const result = await pool.query<{ day: string; payer_id: string; bucket: string }>(
+        "SELECT day, payer_id, bucket FROM payer_days",
+      );
+      return result.rows.map((row) => ({ day: row.day, payerId: row.payer_id, bucket: row.bucket }));
+    },
+
     async close(): Promise<void> {
       await pool.end();
     },
