@@ -62,6 +62,8 @@ describe("payment gate", () => {
     expect(first.json().report.disclaimer).toContain("not a certification");
     const unpaidRepeat = await app.inject({ method: "POST", url: "/v1/verify", payload: { url: "https://example.com/paid" } });
     expect(unpaidRepeat.statusCode).toBe(402);
+    expect(unpaidRepeat.json().report).toBeUndefined();
+    expect(unpaidRepeat.body).not.toContain("agent-tavern.verification.v1");
     const challengeAgain = unpaidRepeat.json().l402;
     const paidAgain = await app.inject({ method: "POST", url: "/v1/mock/pay", payload: { invoice: challengeAgain.invoice } });
     const second = await app.inject({
@@ -78,6 +80,37 @@ describe("payment gate", () => {
     expect(totals.json().totals.simulated_excluded_msat).toBeGreaterThan(0);
     await app.close();
     await store.close();
+  });
+
+  it("does not return a cached regression report before payment", async () => {
+    const harness = await testApp();
+    const created = await harness.app.inject({
+      method: "POST",
+      url: "/v1/lab/runs",
+      payload: { spend_limit_msat: 100_000, accepted_networks: ["mock:lightning"] },
+    });
+    expect(created.statusCode).toBe(201);
+    const runId = created.json().run_id as string;
+    const finished = await harness.app.inject({ method: "POST", url: `/v1/lab/runs/${runId}/finish` });
+    expect(finished.statusCode).toBe(200);
+
+    const challenge = await harness.app.inject({ method: "POST", url: "/v1/regression", payload: { run_id: runId } });
+    expect(challenge.statusCode).toBe(402);
+    const paid = await harness.app.inject({ method: "POST", url: "/v1/mock/pay", payload: { invoice: challenge.json().l402.invoice } });
+    const first = await harness.app.inject({
+      method: "POST",
+      url: "/v1/regression",
+      payload: { run_id: runId },
+      headers: { authorization: `L402 ${challenge.json().l402.macaroon}:${paid.json().preimage}` },
+    });
+    expect(first.statusCode).toBe(200);
+    expect(first.json().report.report_type).toBe("agent-tavern.regression.v1");
+
+    const unpaidRepeat = await harness.app.inject({ method: "POST", url: "/v1/regression", payload: { run_id: runId } });
+    expect(unpaidRepeat.statusCode).toBe(402);
+    expect(unpaidRepeat.json().report).toBeUndefined();
+    expect(unpaidRepeat.body).not.toContain("agent-tavern.regression.v1");
+    await harness.close();
   });
 
   it("stops paid routes when PAYMENTS_DISABLED is set", async () => {
