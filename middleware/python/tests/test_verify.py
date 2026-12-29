@@ -1,3 +1,7 @@
+import os
+import socket
+import urllib.request
+
 from agent_assurance import verify_result, wrap_result
 
 
@@ -40,3 +44,24 @@ def test_wrap_result_returns_original_and_verdict() -> None:
     out = wrapped()
     assert out["result"]["body"]["ok"] is True
     assert out["verdict"]["trusted"] is True
+
+
+def test_local_checks_make_no_network_calls_and_need_no_account(monkeypatch) -> None:
+    def blocked(*_args, **_kwargs):
+        raise AssertionError("local checks must not open a network connection")
+
+    monkeypatch.setattr(urllib.request, "urlopen", blocked)
+    monkeypatch.setattr(socket, "create_connection", blocked)
+    monkeypatch.setattr(socket.socket, "connect", blocked)
+    for name in ("AGENT_ASSURANCE_API_KEY", "API_KEY", "OPENAI_API_KEY"):
+        monkeypatch.delenv(name, raising=False)
+
+    customer = {"status": 200, "body": {"account": "cust_123", "token": "secret-token", "price": "9.00"}}
+    verdict = verify_result(
+        customer,
+        required_fields=["account", "price"],
+        schema={"type": "object", "required": ["price"], "properties": {"price": {"type": "string"}}},
+    )
+    assert verdict["trusted"] is True
+    assert "secret-token" not in str(verdict)
+    assert os.environ.get("AGENT_ASSURANCE_API_KEY") is None

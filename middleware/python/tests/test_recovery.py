@@ -1,3 +1,5 @@
+import urllib.request
+
 from agent_assurance import RecoveryConfig, recover_result
 
 
@@ -15,6 +17,15 @@ def test_recovery_stays_off_by_default() -> None:
     assert out["verdict"]["trusted"] is False
     assert out["recovery"]["attempted"] is False
     assert calls == []
+
+
+def test_default_recovery_does_not_call_the_network(monkeypatch) -> None:
+    def blocked(*_args, **_kwargs):
+        raise AssertionError("recovery must stay off by default")
+
+    monkeypatch.setattr(urllib.request, "urlopen", blocked)
+    out = recover_result(FAILED, url="https://example.com/customer")
+    assert out["recovery"]["attempted"] is False
 
 
 def test_recovery_requires_limits_and_never_pays_without_allow_paid() -> None:

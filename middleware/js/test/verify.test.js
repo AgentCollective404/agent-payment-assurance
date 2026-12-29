@@ -38,3 +38,27 @@ test("wrapResult returns the original result and verdict", async () => {
   assert.equal(out.result.body.ok, true);
   assert.equal(out.verdict.trusted, true);
 });
+
+test("local checks make no network calls and need no account", () => {
+  const originalFetch = globalThis.fetch;
+  const previousKey = process.env.AGENT_ASSURANCE_API_KEY;
+  globalThis.fetch = () => {
+    throw new Error("local checks must not open a network connection");
+  };
+  delete process.env.AGENT_ASSURANCE_API_KEY;
+  try {
+    const verdict = verifyResult(
+      { status: 200, body: { account: "cust_123", token: "secret-token", price: "9.00" } },
+      {
+        requiredFields: ["account", "price"],
+        schema: { type: "object", required: ["price"], properties: { price: { type: "string" } } },
+      },
+    );
+    assert.equal(verdict.trusted, true);
+    assert.equal(JSON.stringify(verdict).includes("secret-token"), false);
+    assert.equal(process.env.AGENT_ASSURANCE_API_KEY, undefined);
+  } finally {
+    globalThis.fetch = originalFetch;
+    if (previousKey !== undefined) process.env.AGENT_ASSURANCE_API_KEY = previousKey;
+  }
+});

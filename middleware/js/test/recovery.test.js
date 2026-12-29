@@ -18,6 +18,19 @@ test("recovery stays off by default", async () => {
   assert.deepEqual(calls, []);
 });
 
+test("default recovery does not call the network", async () => {
+  const originalFetch = globalThis.fetch;
+  globalThis.fetch = () => {
+    throw new Error("recovery must stay off by default");
+  };
+  try {
+    const out = await recoverResult(failed, { url: "https://example.com/customer" });
+    assert.equal(out.recovery.attempted, false);
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
+
 test("recovery requires limits and uses free endpoints unless paid is allowed", async () => {
   const calls = [];
   const poster = async (url, payload) => {
