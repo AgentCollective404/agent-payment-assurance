@@ -1,0 +1,62 @@
+{
+  "name": "Agent Assurance local result check",
+  "nodes": [
+    {
+      "parameters": {},
+      "id": "start",
+      "name": "Start",
+      "type": "n8n-nodes-base.manualTrigger",
+      "typeVersion": 1,
+      "position": [0, 0]
+    },
+    {
+      "parameters": {
+        "url": "https://merchant.example/price",
+        "options": {
+          "response": {
+            "response": {
+              "fullResponse": true
+            }
+          }
+        }
+      },
+      "id": "fetch",
+      "name": "Fetch tool result",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [240, 0]
+    },
+    {
+      "parameters": {
+        "jsCode": "const status = $json.statusCode ?? $json.status;\nconst body = $json.body ?? $json;\nconst problems = [];\nconst checks = ['http_status', 'valid_json', 'required_fields', 'unexpected_empty'];\nif (typeof status === 'number' && (status < 200 || status >= 300)) problems.push(`HTTP status ${status} is an error`);\nlet payload = body;\nif (typeof body === 'string') {\n  try { payload = JSON.parse(body); } catch { problems.push('Result body is not valid JSON'); }\n}\nif (!payload || typeof payload !== 'object' || Array.isArray(payload)) problems.push('Result body is not an object, so required fields cannot be checked');\nelse {\n  for (const field of ['price']) {\n    if (!(field in payload)) problems.push(`Missing required field: ${field}`);\n    else if (payload[field] === '' || payload[field] == null) problems.push(`Unexpected empty value: ${field}`);\n  }\n}\nreturn [{ json: { trusted: problems.length === 0, checks, problems, recovery_enabled: false } }];"
+      },
+      "id": "local-check",
+      "name": "Local Agent Assurance check",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [500, 0]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "https://agent-payment-assurance.apps.grok.bot/v1/vet",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "{ \"url\": \"https://merchant.example/price\" }",
+        "options": {}
+      },
+      "id": "optional-recovery",
+      "name": "Optional free recovery (disabled)",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [760, 0],
+      "disabled": true
+    }
+  ],
+  "connections": {
+    "Start": { "main": [[{ "node": "Fetch tool result", "type": "main", "index": 0 }]] },
+    "Fetch tool result": { "main": [[{ "node": "Local Agent Assurance check", "type": "main", "index": 0 }]] },
+    "Local Agent Assurance check": { "main": [[{ "node": "Optional free recovery (disabled)", "type": "main", "index": 0 }]] }
+  },
+  "settings": { "executionOrder": "v1" }
+}
