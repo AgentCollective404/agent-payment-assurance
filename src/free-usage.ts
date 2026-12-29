@@ -1,4 +1,4 @@
-export type FreeUsageKind = "homepage" | "preflight" | "failure_simulator" | "mcp";
+export type FreeUsageKind = "homepage" | "preflight" | "failure_simulator" | "mcp" | "drift";
 
 export type FreeUsageSnapshot = {
   process_local: true;
@@ -7,6 +7,7 @@ export type FreeUsageSnapshot = {
   preflight: number;
   failure_simulator: number;
   mcp: number;
+  drift: number;
   total: number;
   excluded: string;
   note: string;
@@ -38,6 +39,7 @@ export function freeUsageKind(method: string, url: string): FreeUsageKind | null
   if (method === "POST" && path === "/v1/vet") return "preflight";
   if (method === "POST" && path === "/v1/lab/runs") return "failure_simulator";
   if (path === "/mcp") return "mcp";
+  if (method === "POST" && path === "/v1/drift") return "drift";
   return null;
 }
 
@@ -49,6 +51,7 @@ export class FreeUsageCounter {
     preflight: 0,
     failure_simulator: 0,
     mcp: 0,
+    drift: 0,
   };
 
   constructor(since = new Date().toISOString()) {
@@ -60,7 +63,8 @@ export class FreeUsageCounter {
   }
 
   snapshot(): FreeUsageSnapshot {
-    const total = this.counts.homepage + this.counts.preflight + this.counts.failure_simulator + this.counts.mcp;
+    const total =
+      this.counts.homepage + this.counts.preflight + this.counts.failure_simulator + this.counts.mcp + this.counts.drift;
     return {
       process_local: true,
       since: this.since,
@@ -68,6 +72,7 @@ export class FreeUsageCounter {
       preflight: this.counts.preflight,
       failure_simulator: this.counts.failure_simulator,
       mcp: this.counts.mcp,
+      drift: this.counts.drift,
       total,
       excluded:
         "Requests are omitted when x-tavern-client or x-tavern-internal matches INTERNAL_CLIENTS, or when x-tavern-internal is true.",

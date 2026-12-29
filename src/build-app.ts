@@ -2,6 +2,7 @@ import rateLimit from "@fastify/rate-limit";
 import Fastify, { type FastifyInstance, type FastifyReply, type FastifyRequest } from "fastify";
 import { z, ZodError } from "zod";
 import { advancedVerificationReport, diagnosticsReport, preflightReport, quickScan } from "./checks.js";
+import { catalogDrift } from "./drift.js";
 import { realPaymentsActive, type AppConfig, satsToMsat } from "./config.js";
 import { TtlCache } from "./cache.js";
 import { classifyActor, experimentCatalog, summarizeExperiments } from "./experiments.js";
@@ -59,6 +60,14 @@ const runBody = z.object({
 
 const urlBody = z.object({
   url: z.string().min(8).max(2048),
+});
+
+const driftBody = z.object({
+  url: z.string().min(8).max(2048),
+  expected_amount: z.union([z.string().max(128), z.number()]).optional(),
+  expected_network: z.string().max(128).optional(),
+  expected_asset: z.string().max(256).optional(),
+  catalog_url: z.string().min(8).max(2048).optional(),
 });
 
 const payBody = z.object({
@@ -284,6 +293,11 @@ export async function buildApp(input: BuildInput): Promise<FastifyInstance> {
   app.post("/v1/scan", limit(config), async (request) => {
     const body = parseBody(urlBody, request.body);
     return quickScan(fetcher, body.url, now());
+  });
+
+  app.post("/v1/drift", limit(config), async (request) => {
+    const body = parseBody(driftBody, request.body);
+    return catalogDrift(fetcher, body, now());
   });
 
   app.post("/v1/lab/runs", limit(config, config.runRateLimitMax), async (request, reply) => {

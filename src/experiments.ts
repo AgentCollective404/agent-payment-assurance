@@ -6,6 +6,7 @@ export function experimentCatalog(config: AppConfig): Record<string, unknown> {
   return {
     failure_simulator: { price_sats: 0, billing: "free", funds: "mock" },
     preflight: { price_sats: prices.preflightSats, billing: prices.preflightSats === 0 ? "free" : "per_call" },
+    catalog_drift: { price_sats: 0, billing: "free", funds: "none" },
     advanced_verification: { price_sats: prices.advancedSats, billing: "per_call" },
     live_test: { price_sats: prices.liveTestSats, billing: "per_call" },
     deep_diagnostics: { price_sats: prices.deepDiagnosticsSats, billing: "per_call" },

@@ -9,6 +9,7 @@ describe("free usage classification", () => {
     expect(freeUsageKind("POST", "/v1/vet")).toBe("preflight");
     expect(freeUsageKind("POST", "/v1/lab/runs")).toBe("failure_simulator");
     expect(freeUsageKind("POST", "/mcp")).toBe("mcp");
+    expect(freeUsageKind("POST", "/v1/drift")).toBe("drift");
     expect(freeUsageKind("GET", "/v1/experiments")).toBeNull();
     expect(freeUsageKind("POST", "/v1/verify")).toBeNull();
   });
