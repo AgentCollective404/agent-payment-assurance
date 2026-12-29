@@ -103,6 +103,17 @@ describe("x402 base provider", () => {
       payload: { url: "https://example.com/paid" },
     });
     expect(paid.statusCode).toBe(200);
+    const experiments = await app.inject({ method: "GET", url: "/v1/experiments" });
+    expect(experiments.json().funnel.test.successful_payments).toMatchObject({
+      count: 1,
+      usdc_atomic: "5000",
+      usdc: "0.005",
+      lightning_msat: 0,
+    });
+    expect(experiments.json().funnel.commercial.successful_payments.count).toBe(0);
+    const dashboard = await app.inject({ method: "GET", url: "/dashboard" });
+    expect(dashboard.body).toContain("0.005 USDC");
+    expect(dashboard.body).toContain("5000 atomic");
     await app.close();
     await store.close();
   });

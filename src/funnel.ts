@@ -13,7 +13,12 @@ export type FunnelCounts = {
     mcp: Record<string, number>;
   };
   payment_challenges: number;
-  successful_payments: { count: number; amount: number; unit: "usd" };
+  successful_payments: {
+    count: number;
+    usdc_atomic: string;
+    usdc: string;
+    lightning_msat: number;
+  };
   repeat_paying_clients: number;
   net_profit_per_execution: number | null;
 };
@@ -47,7 +52,7 @@ export function emptyCounts(): FunnelCounts {
     pricing_requests: 0,
     free_executions: { vet: 0, drift: 0, simulator: 0, mcp: {} },
     payment_challenges: 0,
-    successful_payments: { count: 0, amount: 0, unit: "usd" },
+    successful_payments: { count: 0, usdc_atomic: "0", usdc: "0", lightning_msat: 0 },
     repeat_paying_clients: 0,
     net_profit_per_execution: null,
   };
@@ -99,9 +104,11 @@ export class FunnelCounter {
     else if (metric.startsWith("mcp:")) {
       const tool = metric.slice(4);
       target.free_executions.mcp[tool] = (target.free_executions.mcp[tool] ?? 0) + count;
-    } else if (metric === "payment") {
+    } else if (metric === "payment_usdc") {
+      addUsdc(target, count, amount);
+    } else if (metric === "payment_lightning") {
       target.successful_payments.count += count;
-      target.successful_payments.amount += amount;
+      target.successful_payments.lightning_msat += amount;
     }
   }
 
@@ -166,8 +173,8 @@ export class FunnelCounter {
 }
 
 function profit(counts: FunnelCounts, callCostUsd: number, facilitatorFeeBps: number): number | null {
-  if (counts.successful_payments.amount <= 0 || counts.successful_payments.count <= 0) return null;
-  const revenue = counts.successful_payments.amount;
+  const revenue = Number(counts.successful_payments.usdc);
+  if (revenue <= 0 || counts.successful_payments.count <= 0) return null;
   const fee = revenue * (facilitatorFeeBps / 10_000);
   const executions = counts.successful_payments.count;
   return (revenue - fee - callCostUsd * executions) / executions;
@@ -184,10 +191,25 @@ function applyMetric(target: FunnelCounts, metric: string, count: number, amount
   else if (metric.startsWith("mcp:")) {
     const tool = metric.slice(4);
     target.free_executions.mcp[tool] = (target.free_executions.mcp[tool] ?? 0) + count;
-  } else if (metric === "payment") {
+  } else if (metric === "payment_usdc") {
+    addUsdc(target, count, amount);
+  } else if (metric === "payment_lightning") {
     target.successful_payments.count += count;
-    target.successful_payments.amount += amount;
+    target.successful_payments.lightning_msat += amount;
   }
+}
+
+function addUsdc(target: FunnelCounts, count: number, atomic: number): void {
+  target.successful_payments.count += count;
+  const next = BigInt(target.successful_payments.usdc_atomic) + BigInt(Math.round(atomic));
+  target.successful_payments.usdc_atomic = next.toString();
+  target.successful_payments.usdc = formatUsdc(next);
+}
+
+export function formatUsdc(atomic: bigint): string {
+  const whole = atomic / 1_000_000n;
+  const fraction = (atomic % 1_000_000n).toString().padStart(6, "0").replace(/0+$/, "");
+  return fraction ? `${whole.toString()}.${fraction}` : whole.toString();
 }
 
 function cloneCounts(counts: FunnelCounts): FunnelCounts {
@@ -259,7 +281,7 @@ export function renderDashboard(funnel: Record<string, unknown>): string {
   const internal = funnel.internal as FunnelCounts;
   const test = funnel.test as FunnelCounts;
   const row = (label: string, counts: FunnelCounts) =>
-    `<tr><td>${label}</td><td>${counts.ai_crawler_visits}</td><td>${counts.tool_discovery}</td><td>${counts.pricing_requests}</td><td>${counts.free_executions.vet + counts.free_executions.drift + counts.free_executions.simulator}</td><td>${counts.payment_challenges}</td><td>${counts.successful_payments.count}</td><td>${counts.repeat_paying_clients}</td><td>${counts.net_profit_per_execution ?? "null"}</td></tr>`;
+    `<tr><td>${label}</td><td>${counts.ai_crawler_visits}</td><td>${counts.tool_discovery}</td><td>${counts.pricing_requests}</td><td>${counts.free_executions.vet + counts.free_executions.drift + counts.free_executions.simulator}</td><td>${counts.payment_challenges}</td><td>${counts.successful_payments.count} (${counts.successful_payments.usdc} USDC, ${counts.successful_payments.usdc_atomic} atomic, ${counts.successful_payments.lightning_msat} msat)</td><td>${counts.repeat_paying_clients}</td><td>${counts.net_profit_per_execution ?? "null"}</td></tr>`;
   return `<!DOCTYPE html>
 <html lang="en">
 <head>

@@ -264,9 +264,19 @@ export async function buildApp(input: BuildInput): Promise<FastifyInstance> {
     if (reply.statusCode === 402) await noteFunnel(request, "payment_challenges");
     const path = request.url.split("?")[0] ?? request.url;
     const paidPath = path === "/v1/verify" || path === "/v1/diagnostics" || path === "/v1/live-test" || path === "/v1/regression";
-    if (paidPath && reply.statusCode === 200 && (request.headers.authorization || request.headers["payment-signature"])) {
-      // Mock and testnet settlements are test activity, not commercial revenue.
-      await noteFunnel(request, "payment", 0, "test");
+    if (paidPath && reply.statusCode === 200 && config.x402.enabled && request.headers["payment-signature"]) {
+      // Testnet USDC settlements are test activity, not commercial revenue.
+      await noteFunnel(request, "payment_usdc", Math.round(config.x402.verifyPriceUsd * 1_000_000), "test");
+    } else if (paidPath && reply.statusCode === 200 && request.headers.authorization) {
+      const msat =
+        path === "/v1/diagnostics"
+          ? config.prices.deepDiagnosticsSats * 1000
+          : path === "/v1/live-test"
+            ? config.prices.liveTestSats * 1000
+            : path === "/v1/regression"
+              ? config.prices.regressionSats * 1000
+              : config.prices.advancedSats * 1000;
+      await noteFunnel(request, "payment_lightning", msat, "test");
     }
   });
 
