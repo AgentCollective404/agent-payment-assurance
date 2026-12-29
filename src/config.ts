@@ -40,6 +40,8 @@ const envSchema = z.object({
   PHOENIXD_PASSWORD: z.string().optional(),
   REAL_PAYMENTS_ENABLED: z.string().optional(),
   NWC_CONNECTION_URI: z.string().min(1).optional(),
+  FUNNEL_CALL_COST_USD: z.coerce.number().min(0).max(1000).default(0),
+  FUNNEL_FACILITATOR_FEE_BPS: z.coerce.number().int().min(0).max(10_000).default(0),
 });
 
 export type AppConfig = {
@@ -75,6 +77,8 @@ export type AppConfig = {
   runRateLimitMax: number;
   rateLimitEnabled: boolean;
   mcpAllowedOrigins: string[];
+  funnelCallCostUsd: number;
+  funnelFacilitatorFeeBps: number;
   reservedAdapters: {
     btcpay: { url?: string; apiKey?: string; storeId?: string };
     phoenixd: { url?: string; password?: string };
@@ -228,6 +232,8 @@ function configFrom(
     scanRateLimitWindowMs: env.SCAN_RATE_LIMIT_WINDOW_MS,
     runRateLimitMax: env.RUN_RATE_LIMIT_MAX,
     rateLimitEnabled,
+    funnelCallCostUsd: env.FUNNEL_CALL_COST_USD,
+    funnelFacilitatorFeeBps: env.FUNNEL_FACILITATOR_FEE_BPS,
     mcpAllowedOrigins: (env.MCP_ALLOWED_ORIGINS ?? "")
       .split(",")
       .map((item) => item.trim())

@@ -113,6 +113,18 @@ export function createJsMemoryStore(): Store {
       return false;
     },
 
+    async recordFunnelDay(): Promise<void> {},
+
+    async listFunnelDays(): Promise<Array<{ day: string; bucket: string; metric: string; count: number; amount: number }>> {
+      return [];
+    },
+
+    async recordPayerDay(): Promise<void> {},
+
+    async listPayerDays(): Promise<Array<{ day: string; payerId: string; bucket: string }>> {
+      return [];
+    },
+
     async close(): Promise<void> {
       runs.clear();
       events.length = 0;

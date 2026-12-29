@@ -21,6 +21,19 @@ import {
   utcDay,
   type TrafficDayRow,
 } from "./traffic.js";
+import {
+  FunnelCounter,
+  discoverDocument,
+  discoveryHit,
+  freeExecution,
+  pricingDocument,
+  renderDashboard,
+  requestBucket,
+  type FunnelBucket,
+  type FunnelDayRow,
+  type PayerDayRow,
+} from "./funnel.js";
+import { PUBLIC_ORIGIN } from "./version.js";
 import type { Store } from "./db/types.js";
 import { EXTENSIONS } from "./extensions.js";
 import { containsWalletSecret, HttpError, problem, ProviderDisabledError, SsrfError } from "./http/errors.js";
@@ -105,6 +118,23 @@ export async function buildApp(input: BuildInput): Promise<FastifyInstance> {
   const verifyCache = new TtlCache<Record<string, unknown>>(config.verifyCacheTtlSec * 1000);
   const freeUsage = new FreeUsageCounter();
   const traffic = new TrafficCounter();
+  const funnel = new FunnelCounter();
+  async function noteFunnel(request: FastifyRequest, metric: string, amount = 0, bucket?: FunnelBucket): Promise<void> {
+    const chosen = bucket ?? requestBucket(request.headers, config.internalClients);
+    funnel.add(chosen, metric, 1, amount);
+    try {
+      await input.store.recordFunnelDay({
+        day: utcDay(now()),
+        bucket: chosen,
+        metric,
+        count: 1,
+        amount,
+      });
+    } catch (error) {
+      const message = error instanceof Error ? error.message : "funnel rollup failed";
+      request.log.warn({ err: message }, "funnel rollup skipped");
+    }
+  }
   async function recordUse(
     request: FastifyRequest,
     entry: { experiment: string; amountMsat: number; simulated: boolean; requestHash: string | null; paymentHash: string | null; cached: boolean },
@@ -209,6 +239,27 @@ export async function buildApp(input: BuildInput): Promise<FastifyInstance> {
     if (!kind) return;
     if (isInternalFreeUsage(request.headers, config.internalClients)) return;
     freeUsage.record(kind);
+  });
+
+  app.addHook("onResponse", async (request, reply) => {
+    const classified = classifyTraffic(request.headers, request.url, config.internalClients);
+    if (classified.trafficClass === "ai_crawler" || classified.trafficClass === "search_crawler") {
+      await noteFunnel(request, "ai_crawler_visits");
+    }
+    if (discoveryHit(request.method, request.url, request.body)) await noteFunnel(request, "tool_discovery");
+    if ((request.url.split("?")[0] ?? request.url) === "/pricing.json") await noteFunnel(request, "pricing_requests");
+    const execution = freeExecution(request.method, request.url, request.body);
+    if (execution?.kind === "vet") await noteFunnel(request, "free_vet");
+    if (execution?.kind === "drift") await noteFunnel(request, "free_drift");
+    if (execution?.kind === "simulator") await noteFunnel(request, "free_simulator");
+    if (execution?.kind === "mcp") await noteFunnel(request, `mcp:${execution.tool ?? "unknown"}`);
+    if (reply.statusCode === 402) await noteFunnel(request, "payment_challenges");
+    const path = request.url.split("?")[0] ?? request.url;
+    const paidPath = path === "/v1/verify" || path === "/v1/diagnostics" || path === "/v1/live-test" || path === "/v1/regression";
+    if (paidPath && reply.statusCode === 200 && (request.headers.authorization || request.headers["payment-signature"])) {
+      // Mock and testnet settlements are test activity, not commercial revenue.
+      await noteFunnel(request, "payment", 0, "test");
+    }
   });
 
   app.addHook("onRequest", async (request, reply) => {
@@ -530,6 +581,20 @@ export async function buildApp(input: BuildInput): Promise<FastifyInstance> {
     );
   });
 
+  app.get("/pricing.json", async (_request, reply) => {
+    return reply.header("cache-control", "public, max-age=300").header("access-control-allow-origin", "*").send(pricingDocument());
+  });
+
+  app.get("/api/v1/discover", async (_request, reply) => {
+    const origin = config.publicBaseUrl?.startsWith("https://") ? config.publicBaseUrl.replace(/\/$/, "") : PUBLIC_ORIGIN;
+    return reply.header("cache-control", "public, max-age=300").header("access-control-allow-origin", "*").send(discoverDocument(origin));
+  });
+
+  app.get("/dashboard", async (_request, reply) => {
+    const snapshot = await funnelSnapshot();
+    return reply.type("text/html; charset=utf-8").send(renderDashboard(snapshot));
+  });
+
   app.get("/v1/experiments", async () => ({
     catalog: experimentCatalog(config),
     totals: summarizeExperiments(await input.store.listExperiments()),
@@ -551,7 +616,26 @@ export async function buildApp(input: BuildInput): Promise<FastifyInstance> {
     ),
     payments_disabled: config.paymentsDisabled,
     real_payments: real,
+    funnel: await funnelSnapshot(),
   }));
+
+  async function funnelSnapshot(): Promise<Record<string, unknown>> {
+    const daily = (await input.store.listFunnelDays()).flatMap((row) => {
+      if (row.bucket !== "commercial" && row.bucket !== "internal" && row.bucket !== "test") return [];
+      return [{ ...row, bucket: row.bucket } satisfies FunnelDayRow];
+    });
+    const payerDays = (await input.store.listPayerDays()).flatMap((row) => {
+      if (row.bucket !== "commercial" && row.bucket !== "internal" && row.bucket !== "test") return [];
+      return [{ ...row, bucket: row.bucket } satisfies PayerDayRow];
+    });
+    return funnel.snapshot({
+      persistedDaily: input.store.trafficPersisted(),
+      callCostUsd: config.funnelCallCostUsd,
+      facilitatorFeeBps: config.funnelFacilitatorFeeBps,
+      daily,
+      payerDays,
+    });
+  }
 
   app.get("/v1/monitoring", async () => ({
     experiment: "monitoring",
@@ -722,7 +806,10 @@ function discoveryAllowed(method: string, url: string): boolean {
       path === "/robots.txt" ||
       path === "/mcp/server-card" ||
       path === "/.well-known/mcp.json" ||
-      path === "/.well-known/mcp/server-card.json")
+      path === "/.well-known/mcp/server-card.json" ||
+      path === "/pricing.json" ||
+      path === "/dashboard" ||
+      path === "/api/v1/discover")
   ) {
     return true;
   }
