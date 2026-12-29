@@ -533,11 +533,6 @@ export async function buildApp(input: BuildInput): Promise<FastifyInstance> {
     const body = parseBody(urlBody, request.body);
     assertPublicHttpUrl(body.url);
     const requestHash = hashRequestBody({ url: body.url, tier: "advanced" });
-    const cached = verifyCache.get(requestHash, now().getTime());
-    if (cached) {
-      await recordUse(request, { experiment: "advanced_verification", amountMsat: 0, simulated: false, requestHash, paymentHash: null, cached: true });
-      return { cached: true, charged: false, report: cached };
-    }
     if (config.x402.enabled) {
       const settled = await settleX402(request, reply, body.url);
       if (!settled) return;
@@ -546,6 +541,18 @@ export async function buildApp(input: BuildInput): Promise<FastifyInstance> {
       ? { paymentHash: "x402", amountMsat: 0 }
       : await takePayment(provider, services, config, runtime, request, reply, "advanced_verification", config.prices.advancedSats, body);
     if (!paid) return;
+    const cached = verifyCache.get(requestHash, now().getTime());
+    if (cached) {
+      await recordUse(request, {
+        experiment: "advanced_verification",
+        amountMsat: paid.amountMsat,
+        simulated: !real,
+        requestHash,
+        paymentHash: paid.paymentHash,
+        cached: true,
+      });
+      return { cached: true, charged: true, report: cached };
+    }
     const prior = (await input.store.listExperiments()).filter((row) => row.requestHash === requestHash).length;
     const report = await advancedVerificationReport(
       fetcher,
@@ -572,10 +579,20 @@ export async function buildApp(input: BuildInput): Promise<FastifyInstance> {
     const existing = await input.store.getReport(body.run_id);
     if (!existing) throw new HttpError(404, "Report not ready", "Finish the lab run before requesting a regression report.");
     const requestHash = hashRequestBody({ run_id: body.run_id, tier: "regression" });
-    const cached = verifyCache.get(requestHash, now().getTime());
-    if (cached) return { cached: true, charged: false, report: cached };
     const paid = await takePayment(provider, services, config, runtime, request, reply, "regression_report", config.prices.regressionSats, body);
     if (!paid) return;
+    const cached = verifyCache.get(requestHash, now().getTime());
+    if (cached) {
+      await recordUse(request, {
+        experiment: "regression_report",
+        amountMsat: paid.amountMsat,
+        simulated: !real,
+        requestHash,
+        paymentHash: paid.paymentHash,
+        cached: true,
+      });
+      return { cached: true, charged: true, report: cached };
+    }
     const report = await signDocument(
       {
         report_type: "agent-tavern.regression.v1",
