@@ -42,6 +42,13 @@ const envSchema = z.object({
   NWC_CONNECTION_URI: z.string().min(1).optional(),
   FUNNEL_CALL_COST_USD: z.coerce.number().min(0).max(1000).default(0),
   FUNNEL_FACILITATOR_FEE_BPS: z.coerce.number().int().min(0).max(10_000).default(0),
+  X402_ENABLED: z.string().optional(),
+  X402_NETWORK: z.enum(["base-sepolia", "base"]).default("base-sepolia"),
+  X402_PAY_TO: z.string().optional(),
+  X402_FACILITATOR_URL: z.string().url().optional(),
+  X402_MAINNET_APPROVED: z.string().optional(),
+  X402_VERIFY_PRICE_USD: z.coerce.number().positive().max(100).default(0.005),
+  X402_DIAGNOSTICS_PRICE_USD: z.coerce.number().positive().max(100).default(0.01),
 });
 
 export type AppConfig = {
@@ -79,6 +86,15 @@ export type AppConfig = {
   mcpAllowedOrigins: string[];
   funnelCallCostUsd: number;
   funnelFacilitatorFeeBps: number;
+  x402: {
+    enabled: boolean;
+    network: "base-sepolia" | "base";
+    payTo: string | null;
+    facilitatorUrl: string;
+    mainnetApproved: boolean;
+    verifyPriceUsd: number;
+    diagnosticsPriceUsd: number;
+  };
   reservedAdapters: {
     btcpay: { url?: string; apiKey?: string; storeId?: string };
     phoenixd: { url?: string; password?: string };
@@ -234,6 +250,17 @@ function configFrom(
     rateLimitEnabled,
     funnelCallCostUsd: env.FUNNEL_CALL_COST_USD,
     funnelFacilitatorFeeBps: env.FUNNEL_FACILITATOR_FEE_BPS,
+    x402: {
+      enabled: truthy(env.X402_ENABLED),
+      network: env.X402_NETWORK,
+      payTo: env.X402_PAY_TO ?? null,
+      facilitatorUrl:
+        env.X402_FACILITATOR_URL ??
+        (env.X402_NETWORK === "base" ? "https://api.cdp.coinbase.com/platform/v2/x402" : "https://x402.org/facilitator"),
+      mainnetApproved: truthy(env.X402_MAINNET_APPROVED),
+      verifyPriceUsd: env.X402_VERIFY_PRICE_USD,
+      diagnosticsPriceUsd: env.X402_DIAGNOSTICS_PRICE_USD,
+    },
     mcpAllowedOrigins: (env.MCP_ALLOWED_ORIGINS ?? "")
       .split(",")
       .map((item) => item.trim())

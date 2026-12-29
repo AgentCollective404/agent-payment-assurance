@@ -18,6 +18,19 @@ if (typeof Fastify !== "function") {
 
 assertNoWalletSecrets(process.env);
 const config = loadConfig(process.env);
+const { assertX402Startup } = await import("./payments/x402-base.js");
+try {
+  assertX402Startup({
+    enabled: config.x402.enabled,
+    network: config.x402.network,
+    payTo: config.x402.payTo,
+    realPaymentsEnabled: config.realPaymentsEnabled,
+    mainnetApproved: config.x402.mainnetApproved,
+  });
+} catch (error) {
+  console.error(error instanceof Error ? error.message : "x402 startup refused.");
+  process.exit(1);
+}
 const store = await createStore(config);
 
 let nwc: ReceiveOnlyNwc | undefined;
