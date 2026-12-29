@@ -7,9 +7,9 @@ export function openApiDocument(config: AppConfig): Record<string, unknown> {
   return {
     openapi: "3.1.0",
     info: {
-      title: "Agent Payment Assurance",
+      title: "Agent Assurance",
       version: APP_VERSION,
-      summary: "Payment assurance lab. The failure simulator uses lnmock1 test invoices. Paid-route mode is reported by /status.",
+      summary: "Check whether an API or tool result can be trusted before your agent acts on it. The failure simulator uses lnmock1 test invoices. Paid-route mode is reported by /status.",
       description:
         "Test how a payment client behaves against controlled 402 challenges, and inspect payment challenges on URLs the caller submits. This server does not accept wallet seeds. Real payments stay off unless the operator sets both PAYMENT_PROVIDER=nwc and REAL_PAYMENTS_ENABLED=true.",
     },

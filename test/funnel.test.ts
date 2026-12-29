@@ -1,5 +1,22 @@
 import { describe, expect, it } from "vitest";
+import { buildApp } from "../src/build-app.js";
+import { createTestConfig } from "../src/config.js";
+import { createMemoryStore } from "../src/db/sqlite-store.js";
+import type { FetchedChallenge } from "../src/scan/fetch.js";
 import { testApp } from "./helpers.js";
+
+function fetched(): FetchedChallenge {
+  return {
+    url: "https://example.com/paid",
+    finalUrl: "https://example.com/paid",
+    status: 402,
+    headers: {},
+    body: "",
+    truncated: false,
+    latencyMs: 1,
+    tls: { used: true, certificate_valid: true, valid_to: null, valid_from: null, error: null },
+  };
+}
 
 describe("agent funnel", () => {
   it("counts commercial discovery and keeps internal and test traffic separate", async () => {
@@ -26,9 +43,13 @@ describe("agent funnel", () => {
     const funnel = experiments.json().funnel;
     expect(funnel.commercial.ai_crawler_visits).toBe(1);
     expect(funnel.commercial.tool_discovery).toBeGreaterThanOrEqual(1);
+    expect(funnel.commercial.independent_discovery).toBeGreaterThanOrEqual(1);
     expect(funnel.commercial.pricing_requests).toBe(1);
     expect(funnel.test.free_executions.vet).toBe(1);
+    expect(funnel.test.tool_selection.vet).toBe(1);
     expect(funnel.internal.tool_discovery).toBe(1);
+    expect(funnel.internal.independent_discovery).toBe(1);
+    expect(funnel.commercial.successful_executions).toBe(0);
     expect(funnel.commercial.net_profit_per_execution).toBeNull();
     expect(funnel.commercial.successful_payments.count).toBe(0);
 
@@ -49,5 +70,109 @@ describe("agent funnel", () => {
     expect(dashboard.body).toContain("Agent funnel");
     expect(dashboard.body).toContain("Real payments are off");
     await harness.close();
+  });
+
+  it("counts independent discovery, tool selection, successful executions, and hashed repeat clients", async () => {
+    let day = "2026-12-28T12:00:00.000Z";
+    const config = createTestConfig({ publicBaseUrl: "http://127.0.0.1:8787" });
+    const store = createMemoryStore();
+    const app = await buildApp({
+      config,
+      store,
+      runtime: { publicBaseUrl: config.publicBaseUrl },
+      fetcher: async () => fetched(),
+      now: () => new Date(day),
+    });
+    const client = { "user-agent": "assurance-client/1.0", "x-tavern-client": "merchant-a" };
+
+    await app.inject({ method: "GET", url: "/robots.txt", headers: client });
+    await app.inject({ method: "GET", url: "/mcp/server-card", headers: client });
+    const init = await app.inject({
+      method: "POST",
+      url: "/mcp",
+      headers: { ...client, accept: "application/json, text/event-stream" },
+      payload: {
+        jsonrpc: "2.0",
+        id: 1,
+        method: "initialize",
+        params: { protocolVersion: "2025-11-25", capabilities: {}, clientInfo: { name: "vitest", version: "0" } },
+      },
+    });
+    const session = String(init.headers["mcp-session-id"]);
+    await app.inject({
+      method: "POST",
+      url: "/mcp",
+      headers: {
+        ...client,
+        accept: "application/json, text/event-stream",
+        "mcp-session-id": session,
+        "mcp-protocol-version": "2025-11-25",
+      },
+      payload: { jsonrpc: "2.0", id: 2, method: "tools/list" },
+    });
+    await app.inject({
+      method: "POST",
+      url: "/mcp",
+      headers: {
+        ...client,
+        accept: "application/json, text/event-stream",
+        "mcp-session-id": session,
+        "mcp-protocol-version": "2025-11-25",
+      },
+      payload: { jsonrpc: "2.0", id: 3, method: "tools/call", params: { name: "scan_endpoint", arguments: { url: "https://example.com/paid" } } },
+    });
+    const first = await app.inject({
+      method: "POST",
+      url: "/v1/vet",
+      headers: client,
+      payload: { url: "https://example.com/paid" },
+    });
+    expect(first.statusCode).toBe(200);
+    await app.inject({
+      method: "POST",
+      url: "/v1/drift",
+      headers: client,
+      payload: { url: "https://example.com/paid", expected_amount: "1" },
+    });
+    await app.inject({
+      method: "POST",
+      url: "/v1/vet",
+      headers: { ...client, "x-tavern-internal": "true" },
+      payload: { url: "https://example.com/paid" },
+    });
+    await app.inject({
+      method: "POST",
+      url: "/v1/vet",
+      headers: { ...client, "x-tavern-test": "true" },
+      payload: { url: "https://example.com/paid" },
+    });
+
+    day = "2026-12-29T12:00:00.000Z";
+    await app.inject({
+      method: "POST",
+      url: "/v1/vet",
+      headers: client,
+      payload: { url: "https://example.com/paid" },
+    });
+
+    const experiments = await app.inject({ method: "GET", url: "/v1/experiments" });
+    const funnel = experiments.json().funnel;
+    expect(funnel.commercial.independent_discovery).toBeGreaterThanOrEqual(4);
+    expect(funnel.commercial.tool_selection.vet).toBe(2);
+    expect(funnel.commercial.tool_selection.drift).toBe(1);
+    expect(funnel.commercial.tool_selection.mcp.scan_endpoint).toBe(1);
+    expect(funnel.commercial.successful_executions).toBeGreaterThanOrEqual(4);
+    expect(funnel.commercial.repeat_executions).toBe(1);
+    expect(funnel.internal.tool_selection.vet).toBe(1);
+    expect(funnel.test.tool_selection.vet).toBe(1);
+    expect(funnel.internal.repeat_executions).toBe(0);
+    expect(funnel.test.repeat_executions).toBe(0);
+    const serialized = JSON.stringify(funnel);
+    expect(serialized).not.toContain("merchant-a");
+    expect(serialized).not.toContain("assurance-client/1.0");
+    expect(serialized).not.toMatch(/\b\d{1,3}(?:\.\d{1,3}){3}\b/);
+
+    await app.close();
+    await store.close();
   });
 });

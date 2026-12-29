@@ -1,7 +1,7 @@
 {
   "$schema": "https://static.modelcontextprotocol.io/schemas/2025-12-11/server.schema.json",
   "name": "io.github.AgentCollective404/agent-payment-assurance",
-  "title": "Agent Payment Assurance",
+  "title": "Agent Assurance",
   "description": "Free preflight for x402/L402 paid APIs: check 402 challenges, catch price drift, mock failure lab.",
   "version": "4.1.0",
   "websiteUrl": "https://agent-payment-assurance.apps.grok.bot",
