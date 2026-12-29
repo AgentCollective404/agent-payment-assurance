@@ -13,6 +13,14 @@ import { ICON_PNG } from "./web/icon.js";
 import { renderSkill } from "./web/skill.js";
 import { registryServer, renderRobots, serverCard, wellKnownServerCard } from "./discovery.js";
 import { APP_VERSION } from "./version.js";
+import {
+  TrafficCounter,
+  classifyTraffic,
+  isPathGroup,
+  isTrafficClass,
+  utcDay,
+  type TrafficDayRow,
+} from "./traffic.js";
 import type { Store } from "./db/types.js";
 import { EXTENSIONS } from "./extensions.js";
 import { containsWalletSecret, HttpError, problem, ProviderDisabledError, SsrfError } from "./http/errors.js";
@@ -96,6 +104,7 @@ export async function buildApp(input: BuildInput): Promise<FastifyInstance> {
   const real = realPaymentsActive(config);
   const verifyCache = new TtlCache<Record<string, unknown>>(config.verifyCacheTtlSec * 1000);
   const freeUsage = new FreeUsageCounter();
+  const traffic = new TrafficCounter();
   async function recordUse(
     request: FastifyRequest,
     entry: { experiment: string; amountMsat: number; simulated: boolean; requestHash: string | null; paymentHash: string | null; cached: boolean },
@@ -183,6 +192,19 @@ export async function buildApp(input: BuildInput): Promise<FastifyInstance> {
   });
 
   app.addHook("onRequest", async (request) => {
+    const classified = classifyTraffic(request.headers, request.url, config.internalClients);
+    traffic.record(classified.trafficClass, classified.pathGroup, classified.uaToken);
+    try {
+      await input.store.recordTrafficDay({
+        day: utcDay(now()),
+        trafficClass: classified.trafficClass,
+        pathGroup: classified.pathGroup,
+        uaToken: classified.uaToken,
+      });
+    } catch (error) {
+      const message = error instanceof Error ? error.message : "traffic rollup failed";
+      request.log.warn({ err: message }, "traffic rollup skipped");
+    }
     const kind = freeUsageKind(request.method, request.url);
     if (!kind) return;
     if (isInternalFreeUsage(request.headers, config.internalClients)) return;
@@ -512,6 +534,21 @@ export async function buildApp(input: BuildInput): Promise<FastifyInstance> {
     catalog: experimentCatalog(config),
     totals: summarizeExperiments(await input.store.listExperiments()),
     free_usage: freeUsage.snapshot(),
+    traffic: traffic.snapshot(
+      input.store.trafficPersisted(),
+      (await input.store.listTrafficDays()).flatMap((row) => {
+        if (!isTrafficClass(row.trafficClass) || !isPathGroup(row.pathGroup)) return [];
+        return [
+          {
+            day: row.day,
+            trafficClass: row.trafficClass,
+            pathGroup: row.pathGroup,
+            uaToken: row.uaToken,
+            count: row.count,
+          } satisfies TrafficDayRow,
+        ];
+      }),
+    ),
     payments_disabled: config.paymentsDisabled,
     real_payments: real,
   }));

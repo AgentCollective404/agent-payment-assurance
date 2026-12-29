@@ -83,5 +83,8 @@ export interface Store {
   recordExperiment(row: ExperimentRecord): Promise<void>;
   listExperiments(): Promise<ExperimentRecord[]>;
   getReport(runId: string): Promise<string | null>;
+  recordTrafficDay(row: { day: string; trafficClass: string; pathGroup: string; uaToken: string }): Promise<void>;
+  listTrafficDays(): Promise<Array<{ day: string; trafficClass: string; pathGroup: string; uaToken: string; count: number }>>;
+  trafficPersisted(): boolean;
   close(): Promise<void>;
 }
