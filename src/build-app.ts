@@ -958,6 +958,7 @@ export async function buildApp(input: BuildInput): Promise<FastifyInstance> {
           description,
           mimeType: "application/json",
           serviceName: "Agent Assurance",
+          tags: ["x402", "x402 preflight", "x402 endpoint check", "L402", "signed report"],
           iconUrl: `${origin}/icon.png`,
         },
         extensions: bazaarExtension(description),

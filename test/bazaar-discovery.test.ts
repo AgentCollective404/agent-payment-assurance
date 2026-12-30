@@ -49,7 +49,7 @@ describe("bazaar discovery challenge", () => {
     expect(empty.headers["payment-required"]).toBeTruthy();
     const decoded = JSON.parse(Buffer.from(String(empty.headers["payment-required"]), "base64").toString("utf8")) as {
       x402Version: number;
-      resource: { url: string; serviceName: string; iconUrl: string; description: string };
+      resource: { url: string; serviceName: string; iconUrl: string; description: string; tags: string[] };
       accepts: Array<{ network: string; amount: string }>;
       extensions: { bazaar: { description: string; info: { input: unknown }; schema: { properties: { output: unknown } } } };
     };
@@ -58,11 +58,21 @@ describe("bazaar discovery challenge", () => {
     expect(decoded.resource.url).toBe("https://assurance-sepolia.example/v1/verify");
     expect(decoded.resource.iconUrl).toBe("https://assurance-sepolia.example/icon.png");
     expect(decoded.resource.serviceName).toBe("Agent Assurance");
+    expect(decoded.resource.tags).toEqual(["x402", "x402 preflight", "x402 endpoint check", "L402", "signed report"]);
+    expect(decoded.extensions.bazaar.schema.properties.output).toMatchObject({
+      required: ["cached", "charged", "report"],
+    });
     expect(decoded.extensions.bazaar.description).toBe(VERIFY_DISCOVERY_DESCRIPTION);
     expect(decoded.extensions.bazaar.description.length).toBeLessThanOrEqual(500);
     expect(decoded.extensions.bazaar.description).not.toMatch(/\b(use this|call|send|click)\b/i);
     expect(decoded.extensions.bazaar.info.input).toEqual(VERIFY_DISCOVERY_INPUT);
     expect(decoded.extensions.bazaar.schema.properties.output).toBeTruthy();
+    const openapi = await app.inject({ method: "GET", url: "/openapi.json" });
+    expect(openapi.json().paths["/v1/verify"].post.responses["200"].content["application/json"].schema.required).toEqual([
+      "cached",
+      "charged",
+      "report",
+    ]);
     await app.close();
     await store.close();
   });
@@ -157,6 +167,71 @@ describe("bazaar discovery challenge", () => {
     const payload = seen as { resource?: { url?: string }; extensions?: { bazaar?: { description?: string } } };
     expect(payload.resource?.url).toBe("https://assurance-sepolia.example/v1/verify");
     expect(payload.extensions?.bazaar?.description).toBe(VERIFY_DISCOVERY_DESCRIPTION);
+    expect((seen as { extensions?: { bazaar?: unknown } }).extensions?.bazaar).toBeTruthy();
+    await app.close();
+    await store.close();
+  });
+
+  it("adds resource and bazaar metadata when the buyer omits them", async () => {
+    let seen: unknown;
+    const config = x402Config();
+    const store = createMemoryStore();
+    const app = await buildApp({
+      config,
+      store,
+      runtime: { publicBaseUrl: config.publicBaseUrl },
+      fetcher: async () => ({
+        url: "https://example.com/paid",
+        finalUrl: "https://example.com/paid",
+        status: 402,
+        headers: {},
+        body: "",
+        truncated: false,
+        latencyMs: 1,
+        tls: { used: true, certificate_valid: true, valid_to: null, valid_from: null, error: null },
+      }),
+      x402Facilitator: {
+        async verify() {
+          return { isValid: true, payer: "0x2222222222222222222222222222222222222222" };
+        },
+        async settle(payload) {
+          seen = payload;
+          return { success: true, transaction: "0xabc", payer: "0x2222222222222222222222222222222222222222" };
+        },
+      },
+    });
+    const proof = Buffer.from(
+      JSON.stringify({
+        x402Version: 2,
+        accepted: {
+          scheme: "exact",
+          network: "eip155:84532",
+          amount: "5000",
+          asset: "0x036CbD53842c5426634e7929541eC2318f3dCF7e",
+          payTo: PAY_TO,
+        },
+        payload: {
+          authorization: {
+            from: "0x2222222222222222222222222222222222222222",
+            to: PAY_TO,
+            value: "5000",
+            validAfter: 0,
+            validBefore: 4_000_000_000,
+            nonce: "bazaar-missing-1",
+          },
+        },
+      }),
+    ).toString("base64");
+    const paid = await app.inject({
+      method: "POST",
+      url: "/v1/verify",
+      headers: { "payment-signature": proof },
+      payload: { url: "https://example.com/paid" },
+    });
+    expect(paid.statusCode).toBe(200);
+    const payload = seen as { resource?: { url?: string }; extensions?: { bazaar?: unknown } };
+    expect(payload.resource?.url).toBe("https://assurance-sepolia.example/v1/verify");
+    expect(payload.extensions?.bazaar).toBeTruthy();
     await app.close();
     await store.close();
   });

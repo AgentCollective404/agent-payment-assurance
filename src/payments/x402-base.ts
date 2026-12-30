@@ -81,7 +81,9 @@ export function assertX402Startup(input: {
 }
 
 export const VERIFY_DISCOVERY_DESCRIPTION =
-  "Agent Assurance verification report for one public HTTP URL. The report records the observed status, TLS result, and whether the response is an HTTP 402, x402, or L402 payment challenge. The Base Sepolia test price is 0.005 USDC. The report describes one observed response and is not a certification.";
+  "Agent Assurance inspects one public URL without paying it and returns a signed report. The report states whether the response is a well-formed x402 or L402 payment request, the HTTPS and certificate result, detected problems, and the limits of the evidence. The report describes one response and is not a rating of the seller.";
+
+export const VERIFY_RESOURCE_TAGS = ["x402", "x402 preflight", "x402 endpoint check", "L402", "signed report"] as const;
 
 export const VERIFY_DISCOVERY_INPUT = {
   type: "http",
@@ -140,14 +142,47 @@ export function bazaarExtension(description: string): Record<string, unknown> {
               charged: { type: "boolean" },
               report: {
                 type: "object",
-                required: ["report_type", "url", "http_status", "well_formed", "issues", "disclaimer"],
+                required: [
+                  "report_type",
+                  "url",
+                  "final_url",
+                  "observed_at",
+                  "http_status",
+                  "tls",
+                  "well_formed",
+                  "protocols",
+                  "issues",
+                  "risks",
+                  "invoices",
+                  "evidence_limitations",
+                  "disclaimer",
+                  "kid",
+                  "signature",
+                ],
                 properties: {
-                  report_type: { type: "string" },
+                  report_type: { const: "agent-tavern.verification.v1" },
+                  simulated_payment: { type: "boolean" },
+                  real_funds: { type: "boolean" },
+                  price_msat: { type: "integer" },
+                  payment_hash: { type: "string" },
                   url: { type: "string" },
+                  final_url: { type: "string" },
+                  observed_at: { type: "string" },
                   http_status: { type: "integer" },
+                  tls: { type: "object" },
                   well_formed: { type: "boolean" },
+                  protocols: { type: "array", items: { type: "string" } },
                   issues: { type: "array" },
+                  risks: { type: "array" },
+                  invoices: { type: "array" },
+                  historical_observations: { type: "integer" },
+                  historical_note: { type: "string" },
+                  remediation: { type: "array" },
+                  evidence_limitations: { type: "array", items: { type: "string" } },
+                  operator_decides: { type: "boolean" },
                   disclaimer: { type: "string" },
+                  kid: { type: "string" },
+                  signature: { type: "object" },
                 },
               },
             },
@@ -175,6 +210,7 @@ export function paymentRequiredHeader(input: {
       description: input.description,
       mimeType: "application/json",
       serviceName: "Agent Assurance",
+      tags: [...VERIFY_RESOURCE_TAGS],
       ...(input.iconUrl ? { iconUrl: input.iconUrl } : {}),
     },
     accepts: [
