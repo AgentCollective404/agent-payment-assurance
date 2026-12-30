@@ -194,6 +194,7 @@ export function createMcpHandler(
       const existing = sessions.get(sessionId);
       if (!existing) return;
       reply.hijack();
+      captureRawBody(request, reply);
       await existing.transport.handleRequest(request.raw, reply.raw, request.body);
       return;
     }
@@ -233,6 +234,7 @@ export function createMcpHandler(
     });
     await server.connect(transport);
     reply.hijack();
+    captureRawBody(request, reply);
     await transport.handleRequest(request.raw as IncomingMessage, reply.raw as ServerResponse, request.body);
   }
 
@@ -245,6 +247,28 @@ export function createMcpHandler(
       sessions.clear();
     },
   };
+}
+
+function toBuffer(chunk: unknown): Buffer {
+  if (Buffer.isBuffer(chunk)) return chunk;
+  if (chunk instanceof Uint8Array) return Buffer.from(chunk);
+  return Buffer.from(String(chunk));
+}
+
+function captureRawBody(request: FastifyRequest, reply: FastifyReply): void {
+  const chunks: Buffer[] = [];
+  const raw = reply.raw;
+  const originalWrite = raw.write.bind(raw);
+  const originalEnd = raw.end.bind(raw);
+  raw.write = ((chunk: unknown, encoding?: unknown, cb?: unknown) => {
+    if (chunk) chunks.push(toBuffer(chunk));
+    return originalWrite(chunk as never, encoding as never, cb as never);
+  }) as typeof raw.write;
+  raw.end = ((chunk?: unknown, encoding?: unknown, cb?: unknown) => {
+    if (chunk) chunks.push(toBuffer(chunk));
+    request.capturedPayload = Buffer.concat(chunks).toString("utf8");
+    return originalEnd(chunk as never, encoding as never, cb as never);
+  }) as typeof raw.end;
 }
 
 export function originAllowed(origin: string, config: AppConfig): boolean {

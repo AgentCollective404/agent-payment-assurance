@@ -171,6 +171,80 @@ describe("agent funnel", () => {
     expect(serialized).not.toContain("merchant-a");
     expect(serialized).not.toContain("assurance-client/1.0");
     expect(serialized).not.toMatch(/\b\d{1,3}(?:\.\d{1,3}){3}\b/);
+    expect(funnel.repeat_executions_confirmed).toBe(false);
+    expect(funnel.definitions_apply_from).toBe("2026-12-30");
+    expect(funnel.net_revenue.available).toBe(false);
+    expect(funnel.net_revenue.value).toBeNull();
+
+    await app.close();
+    await store.close();
+  });
+
+  it("uses the corrected discovery, simulator, and task definitions", async () => {
+    const config = createTestConfig({ publicBaseUrl: "http://127.0.0.1:8787" });
+    const store = createMemoryStore();
+    const app = await buildApp({
+      config,
+      store,
+      runtime: { publicBaseUrl: config.publicBaseUrl },
+      fetcher: async () => fetched(),
+    });
+    const client = { "user-agent": "assurance-client/1.0" };
+
+    await app.inject({ method: "GET", url: "/api/v1/discover", headers: client });
+    await app.inject({ method: "GET", url: "/.well-known/does-not-exist", headers: client });
+    await app.inject({ method: "GET", url: "/v1/lab/scenarios", headers: client });
+    const vet = await app.inject({
+      method: "POST",
+      url: "/v1/vet",
+      headers: client,
+      payload: { url: "https://example.com/paid" },
+    });
+    expect(vet.statusCode).toBe(200);
+
+    const init = await app.inject({
+      method: "POST",
+      url: "/mcp",
+      headers: { ...client, accept: "application/json, text/event-stream" },
+      payload: {
+        jsonrpc: "2.0",
+        id: 1,
+        method: "initialize",
+        params: { protocolVersion: "2025-11-25", capabilities: {}, clientInfo: { name: "vitest", version: "0" } },
+      },
+    });
+    const session = String(init.headers["mcp-session-id"]);
+    const failed = await app.inject({
+      method: "POST",
+      url: "/mcp",
+      headers: {
+        ...client,
+        accept: "application/json, text/event-stream",
+        "mcp-session-id": session,
+        "mcp-protocol-version": "2025-11-25",
+      },
+      payload: {
+        jsonrpc: "2.0",
+        id: 2,
+        method: "tools/call",
+        params: { name: "scan_endpoint", arguments: { url: "http://127.0.0.1/" } },
+      },
+    });
+    expect(failed.statusCode).toBe(200);
+    expect(failed.body).toContain("isError");
+
+    const experiments = await app.inject({ method: "GET", url: "/v1/experiments", headers: { "x-tavern-internal": "true" } });
+    const funnel = experiments.json().funnel;
+    expect(funnel.commercial.tool_discovery).toBe(funnel.commercial.independent_discovery);
+    expect(funnel.commercial.discovery_pages["/api/v1/discover"]).toBe(1);
+    expect(funnel.commercial.discovery_pages["/.well-known/does-not-exist"]).toBeUndefined();
+    expect(funnel.commercial.free_executions.simulator).toBe(0);
+    expect(funnel.commercial.tool_selection.simulator).toBe(0);
+    expect(funnel.commercial.stages.technical_success).toBe(1);
+    expect(funnel.commercial.by_outcome.tool_error).toBeGreaterThanOrEqual(1);
+    expect(funnel.commercial.stages.task_completed).toBeGreaterThanOrEqual(1);
+    expect(Array.isArray(funnel.discovery_daily)).toBe(true);
+    expect(JSON.stringify(funnel)).not.toContain("assurance-client/1.0");
 
     await app.close();
     await store.close();
