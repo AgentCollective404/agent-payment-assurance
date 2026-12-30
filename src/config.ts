@@ -58,6 +58,8 @@ const envSchema = z.object({
   X402_SETTLEMENT_FAILURE_LIMIT: z.coerce.number().int().positive().max(1000).default(3),
   X402_OPERATOR_TOKEN: z.string().min(1).optional(),
   X402_DAILY_OUTBOUND_LIMIT: z.coerce.number().int().positive().max(1_000_000).default(1000),
+  X402_TEST_DEPLOYMENT: z.string().optional(),
+  X402_FACILITATOR: z.enum(["public", "cdp"]).default("public"),
 });
 
 export type AppConfig = {
@@ -112,6 +114,8 @@ export type AppConfig = {
     settlementFailureLimit: number;
     operatorToken: string | null;
     dailyOutboundLimit: number;
+    testDeployment: boolean;
+    facilitator: "public" | "cdp";
   };
   reservedAdapters: {
     btcpay: { url?: string; apiKey?: string; storeId?: string };
@@ -276,7 +280,9 @@ function configFrom(
       approvedPayTo: env.X402_APPROVED_PAY_TO ?? null,
       facilitatorUrl:
         env.X402_FACILITATOR_URL ??
-        (env.X402_NETWORK === "base" ? "https://api.cdp.coinbase.com/platform/v2/x402" : "https://x402.org/facilitator"),
+        (env.X402_FACILITATOR === "cdp" || env.X402_NETWORK === "base"
+          ? "https://api.cdp.coinbase.com/platform/v2/x402"
+          : "https://x402.org/facilitator"),
       mainnetApproved: truthy(env.X402_MAINNET_APPROVED),
       verifyPriceUsd: env.X402_VERIFY_PRICE_USD,
       diagnosticsPriceUsd: env.X402_DIAGNOSTICS_PRICE_USD,
@@ -288,6 +294,8 @@ function configFrom(
       settlementFailureLimit: env.X402_SETTLEMENT_FAILURE_LIMIT,
       operatorToken: env.X402_OPERATOR_TOKEN ?? null,
       dailyOutboundLimit: env.X402_DAILY_OUTBOUND_LIMIT,
+      testDeployment: truthy(env.X402_TEST_DEPLOYMENT),
+      facilitator: env.X402_FACILITATOR,
     },
     mcpAllowedOrigins: (env.MCP_ALLOWED_ORIGINS ?? "")
       .split(",")
