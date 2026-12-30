@@ -45,12 +45,18 @@ const envSchema = z.object({
   X402_ENABLED: z.string().optional(),
   X402_NETWORK: z.enum(["base-sepolia", "base"]).default("base-sepolia"),
   X402_PAY_TO: z.string().optional(),
+  X402_APPROVED_PAY_TO: z.string().optional(),
   X402_FACILITATOR_URL: z.string().url().optional(),
   X402_MAINNET_APPROVED: z.string().optional(),
   X402_VERIFY_PRICE_USD: z.coerce.number().positive().max(100).default(0.005),
   X402_DIAGNOSTICS_PRICE_USD: z.coerce.number().positive().max(100).default(0.01),
   X402_KILL_SWITCH: z.string().optional(),
   X402_DAILY_PAID_LIMIT: z.coerce.number().int().positive().max(100_000).default(100),
+  X402_DAILY_PAYER_LIMIT: z.coerce.number().int().positive().max(100_000).default(20),
+  X402_MONTHLY_SETTLEMENT_LIMIT: z.coerce.number().int().positive().max(1_000_000).default(1000),
+  X402_PRICE_CEILING_USD: z.coerce.number().positive().max(100).default(0.05),
+  X402_SETTLEMENT_FAILURE_LIMIT: z.coerce.number().int().positive().max(1000).default(3),
+  X402_OPERATOR_TOKEN: z.string().min(1).optional(),
   X402_DAILY_OUTBOUND_LIMIT: z.coerce.number().int().positive().max(1_000_000).default(1000),
 });
 
@@ -93,12 +99,18 @@ export type AppConfig = {
     enabled: boolean;
     network: "base-sepolia" | "base";
     payTo: string | null;
+    approvedPayTo: string | null;
     facilitatorUrl: string;
     mainnetApproved: boolean;
     verifyPriceUsd: number;
     diagnosticsPriceUsd: number;
     killSwitch: boolean;
     dailyPaidLimit: number;
+    dailyPayerLimit: number;
+    monthlySettlementLimit: number;
+    priceCeilingUsd: number;
+    settlementFailureLimit: number;
+    operatorToken: string | null;
     dailyOutboundLimit: number;
   };
   reservedAdapters: {
@@ -261,6 +273,7 @@ function configFrom(
       enabled: truthy(env.X402_ENABLED),
       network: env.X402_NETWORK,
       payTo: env.X402_PAY_TO ?? null,
+      approvedPayTo: env.X402_APPROVED_PAY_TO ?? null,
       facilitatorUrl:
         env.X402_FACILITATOR_URL ??
         (env.X402_NETWORK === "base" ? "https://api.cdp.coinbase.com/platform/v2/x402" : "https://x402.org/facilitator"),
@@ -269,6 +282,11 @@ function configFrom(
       diagnosticsPriceUsd: env.X402_DIAGNOSTICS_PRICE_USD,
       killSwitch: truthy(env.X402_KILL_SWITCH),
       dailyPaidLimit: env.X402_DAILY_PAID_LIMIT,
+      dailyPayerLimit: env.X402_DAILY_PAYER_LIMIT,
+      monthlySettlementLimit: env.X402_MONTHLY_SETTLEMENT_LIMIT,
+      priceCeilingUsd: env.X402_PRICE_CEILING_USD,
+      settlementFailureLimit: env.X402_SETTLEMENT_FAILURE_LIMIT,
+      operatorToken: env.X402_OPERATOR_TOKEN ?? null,
       dailyOutboundLimit: env.X402_DAILY_OUTBOUND_LIMIT,
     },
     mcpAllowedOrigins: (env.MCP_ALLOWED_ORIGINS ?? "")

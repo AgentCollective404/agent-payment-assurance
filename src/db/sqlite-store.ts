@@ -5,7 +5,18 @@ import { and, asc, desc, eq, type SQL } from "drizzle-orm";
 import { drizzle, type BetterSQLite3Database } from "drizzle-orm/better-sqlite3";
 import * as schema from "./schema.sqlite.js";
 import { SQLITE_SCHEMA } from "./sql.js";
-import type { EventRecord, ExperimentRecord, InvoiceQuery, InvoiceRecord, NewInvoice, RunRecord, Store } from "./types.js";
+import type {
+  EventRecord,
+  ExperimentRecord,
+  InvoiceQuery,
+  InvoiceRecord,
+  NewInvoice,
+  PaymentPause,
+  PendingSettlement,
+  RunRecord,
+  SettledPayment,
+  Store,
+} from "./types.js";
 
 type SqliteDb = BetterSQLite3Database<typeof schema>;
 
@@ -317,6 +328,167 @@ function openSqlite(path: string): Store {
         bucket: string;
       }>;
       return rows.map((row) => ({ day: row.day, payerId: row.payer_id, bucket: row.bucket }));
+    },
+
+    async getPaymentPause(): Promise<PaymentPause> {
+      const row = sqlite.prepare("SELECT paused, reason, tripped_at, cleared_at FROM payment_pause WHERE id = 1").get() as
+        | { paused: number; reason: string | null; tripped_at: string | null; cleared_at: string | null }
+        | undefined;
+      if (!row) return { paused: false, reason: null, trippedAt: null, clearedAt: null };
+      return {
+        paused: row.paused === 1,
+        reason: row.reason,
+        trippedAt: row.tripped_at,
+        clearedAt: row.cleared_at,
+      };
+    },
+
+    async tripPaymentPause(reason: string, trippedAt: string): Promise<void> {
+      sqlite
+        .prepare(
+          `INSERT INTO payment_pause (id, paused, reason, tripped_at, cleared_at) VALUES (1, 1, ?, ?, NULL)
+           ON CONFLICT(id) DO UPDATE SET paused = 1, reason = excluded.reason, tripped_at = excluded.tripped_at, cleared_at = NULL`,
+        )
+        .run(reason, trippedAt);
+    },
+
+    async clearPaymentPause(clearedAt: string): Promise<void> {
+      sqlite
+        .prepare(
+          `INSERT INTO payment_pause (id, paused, reason, tripped_at, cleared_at) VALUES (1, 0, NULL, NULL, ?)
+           ON CONFLICT(id) DO UPDATE SET paused = 0, reason = NULL, cleared_at = excluded.cleared_at`,
+        )
+        .run(clearedAt);
+    },
+
+    async getPendingSettlement(nonce: string): Promise<PendingSettlement | null> {
+      const row = sqlite.prepare("SELECT * FROM pending_settlements WHERE nonce = ?").get(nonce) as
+        | {
+            nonce: string;
+            transaction_hash: string | null;
+            network: string;
+            payload_json: string;
+            requirements_json: string;
+            request_hash: string;
+            payer: string | null;
+            created_at: string;
+            delivered: number;
+          }
+        | undefined;
+      if (!row) return null;
+      return {
+        nonce: row.nonce,
+        transaction: row.transaction_hash,
+        network: row.network,
+        payloadJson: row.payload_json,
+        requirementsJson: row.requirements_json,
+        requestHash: row.request_hash,
+        payer: row.payer,
+        createdAt: row.created_at,
+        delivered: row.delivered === 1,
+      };
+    },
+
+    async savePendingSettlement(row: PendingSettlement): Promise<void> {
+      sqlite
+        .prepare(
+          `INSERT INTO pending_settlements
+            (nonce, transaction_hash, network, payload_json, requirements_json, request_hash, payer, created_at, delivered)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+           ON CONFLICT(nonce) DO UPDATE SET
+             transaction_hash = excluded.transaction_hash,
+             payload_json = excluded.payload_json,
+             requirements_json = excluded.requirements_json,
+             delivered = excluded.delivered`,
+        )
+        .run(
+          row.nonce,
+          row.transaction,
+          row.network,
+          row.payloadJson,
+          row.requirementsJson,
+          row.requestHash,
+          row.payer,
+          row.createdAt,
+          row.delivered ? 1 : 0,
+        );
+    },
+
+    async markPendingDelivered(nonce: string): Promise<void> {
+      sqlite.prepare("UPDATE pending_settlements SET delivered = 1 WHERE nonce = ?").run(nonce);
+    },
+
+    async getSettledPayment(nonce: string): Promise<SettledPayment | null> {
+      const row = sqlite.prepare("SELECT * FROM settled_payments WHERE nonce = ?").get(nonce) as
+        | {
+            nonce: string;
+            payer: string | null;
+            day: string;
+            month: string;
+            amount_atomic: string;
+            transaction_hash: string | null;
+            delivered: number;
+            bucket: string;
+            created_at: string;
+          }
+        | undefined;
+      if (!row) return null;
+      return {
+        nonce: row.nonce,
+        payer: row.payer,
+        day: row.day,
+        month: row.month,
+        amountAtomic: row.amount_atomic,
+        transaction: row.transaction_hash,
+        delivered: row.delivered === 1,
+        bucket: row.bucket,
+        createdAt: row.created_at,
+      };
+    },
+
+    async recordSettledPayment(row: SettledPayment): Promise<"inserted" | "duplicate"> {
+      const result = sqlite
+        .prepare(
+          `INSERT OR IGNORE INTO settled_payments
+            (nonce, payer, day, month, amount_atomic, transaction_hash, delivered, bucket, created_at)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        )
+        .run(
+          row.nonce,
+          row.payer,
+          row.day,
+          row.month,
+          row.amountAtomic,
+          row.transaction,
+          row.delivered ? 1 : 0,
+          row.bucket,
+          row.createdAt,
+        );
+      return result.changes === 1 ? "inserted" : "duplicate";
+    },
+
+    async markSettledDelivered(nonce: string): Promise<void> {
+      sqlite.prepare("UPDATE settled_payments SET delivered = 1 WHERE nonce = ?").run(nonce);
+    },
+
+    async countSettledPayments(filter: { day?: string; month?: string; payer?: string }): Promise<number> {
+      const clauses: string[] = [];
+      const values: string[] = [];
+      if (filter.day) {
+        clauses.push("day = ?");
+        values.push(filter.day);
+      }
+      if (filter.month) {
+        clauses.push("month = ?");
+        values.push(filter.month);
+      }
+      if (filter.payer) {
+        clauses.push("lower(payer) = lower(?)");
+        values.push(filter.payer);
+      }
+      const where = clauses.length > 0 ? `WHERE ${clauses.join(" AND ")}` : "";
+      const row = sqlite.prepare(`SELECT COUNT(*) AS count FROM settled_payments ${where}`).get(...values) as { count: number };
+      return row.count;
     },
 
     async close(): Promise<void> {

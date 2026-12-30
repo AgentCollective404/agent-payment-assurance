@@ -1,7 +1,7 @@
 import { headerValue, isInternalFreeUsage } from "./free-usage.js";
 import { sha256Hex } from "./ids.js";
 
-export type FunnelBucket = "commercial" | "internal" | "test";
+export type FunnelBucket = "commercial" | "internal" | "test" | "internal_owner_test";
 
 export type ToolSelectionCounts = {
   vet: number;
@@ -88,6 +88,8 @@ export function requestBucket(
   allowlist: readonly string[],
 ): FunnelBucket {
   if (isInternalFreeUsage(headers, allowlist)) return "internal";
+  const owner = headerValue(headers["x-tavern-owner-test"]);
+  if (owner && ["1", "true", "yes", "on"].includes(owner.toLowerCase())) return "internal_owner_test";
   const marker = headerValue(headers["x-tavern-test"]);
   if (marker && ["1", "true", "yes", "on"].includes(marker.toLowerCase())) return "test";
   return "commercial";
@@ -195,7 +197,7 @@ export function executionClientId(clientKey: string): string {
   return `${EXEC_PREFIX}${clientKey}`;
 }
 
-export type Audience = "external" | "directory_checker" | "monitoring" | "internal" | "test" | "unknown";
+export type Audience = "external" | "directory_checker" | "monitoring" | "internal" | "test" | "internal_owner_test" | "unknown";
 
 export function audienceOf(
   headers: Record<string, string | string[] | undefined>,
@@ -203,6 +205,8 @@ export function audienceOf(
   trafficClass: string,
 ): Audience {
   if (isInternalFreeUsage(headers, allowlist) || trafficClass === "internal") return "internal";
+  const owner = headerValue(headers["x-tavern-owner-test"]);
+  if (owner && ["1", "true", "yes", "on"].includes(owner.toLowerCase())) return "internal_owner_test";
   const marker = headerValue(headers["x-tavern-test"]);
   if (marker && ["1", "true", "yes", "on"].includes(marker.toLowerCase())) return "test";
   if (trafficClass === "directory_checker") return "directory_checker";
@@ -287,6 +291,7 @@ export class FunnelCounter {
     commercial: emptyCounts(),
     internal: emptyCounts(),
     test: emptyCounts(),
+    internal_owner_test: emptyCounts(),
   };
   private readonly payerDays = new Map<string, Set<string>>();
   private readonly executionDays = new Map<string, Set<string>>();
@@ -324,7 +329,7 @@ export class FunnelCounter {
   }): Record<string, unknown> {
     const payerRows = options.payerDays.filter((row) => !row.payerId.startsWith(EXEC_PREFIX));
     const executionRows = options.payerDays.filter((row) => row.payerId.startsWith(EXEC_PREFIX));
-    for (const bucket of ["commercial", "internal", "test"] as const) {
+    for (const bucket of ["commercial", "internal", "test", "internal_owner_test"] as const) {
       this.buckets[bucket].repeat_paying_clients = this.repeatCount(bucket, this.payerDays, (id) => !id.startsWith(EXEC_PREFIX), payerRows);
       this.buckets[bucket].repeat_executions = this.repeatCount(bucket, this.executionDays, (id) => id.startsWith(EXEC_PREFIX), executionRows);
       this.buckets[bucket].net_profit_per_execution = profit(this.buckets[bucket], options.callCostUsd, options.facilitatorFeeBps);
@@ -335,6 +340,7 @@ export class FunnelCounter {
         commercial: emptyCounts(),
         internal: emptyCounts(),
         test: emptyCounts(),
+        internal_owner_test: emptyCounts(),
       };
       applyMetric(current[row.bucket], row.metric, row.count, row.amount);
       daily.set(row.day, current);
@@ -346,6 +352,7 @@ export class FunnelCounter {
       commercial: cloneCounts(this.buckets.commercial),
       internal: cloneCounts(this.buckets.internal),
       test: cloneCounts(this.buckets.test),
+      internal_owner_test: cloneCounts(this.buckets.internal_owner_test),
       daily: [...daily.entries()]
         .sort(([left], [right]) => left.localeCompare(right))
         .map(([day, counts]) => ({ day, ...counts })),

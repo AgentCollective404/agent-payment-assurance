@@ -28,26 +28,44 @@ export function usdToAtomic(usd: number): string {
   return String(Math.round(usd * 1_000_000));
 }
 
+const ADDRESS = /^0x[0-9a-fA-F]{40}$/;
+
 export function assertX402Startup(input: {
   enabled: boolean;
   network: X402Network;
   payTo: string | null;
+  approvedPayTo?: string | null;
   realPaymentsEnabled: boolean;
   mainnetApproved: boolean;
   verifyPriceUsd?: number;
+  priceCeilingUsd?: number;
   facilitatorUrl?: string | null;
+  walletSecret?: string | null;
 }): void {
   if (!input.enabled) return;
-  if (!input.payTo || !/^0x[0-9a-fA-F]{40}$/.test(input.payTo)) {
+  if (input.walletSecret) {
+    throw new Error("Paid mode does not use CDP_WALLET_SECRET and will not create a wallet. Refusing to start.");
+  }
+  if (!input.payTo || !ADDRESS.test(input.payTo)) {
     throw new Error("X402_ENABLED requires X402_PAY_TO to be a 20-byte address.");
+  }
+  if (!input.approvedPayTo || !ADDRESS.test(input.approvedPayTo)) {
+    throw new Error("X402_ENABLED requires X402_APPROVED_PAY_TO to be the approved receiving address.");
+  }
+  if (input.payTo.toLowerCase() !== input.approvedPayTo.toLowerCase()) {
+    throw new Error("X402_PAY_TO differs from X402_APPROVED_PAY_TO. Refusing to start.");
+  }
+  const ceiling = input.priceCeilingUsd ?? 0.05;
+  if (input.verifyPriceUsd !== undefined && input.verifyPriceUsd > ceiling) {
+    throw new Error("X402_VERIFY_PRICE_USD exceeds the configured price ceiling. Refusing to start.");
+  }
+  if (input.verifyPriceUsd !== undefined && input.verifyPriceUsd !== 0.005) {
+    throw new Error("Paid mode allows only POST /v1/verify at X402_VERIFY_PRICE_USD=0.005. Refusing to start.");
   }
   if (input.network === "base" && !(input.realPaymentsEnabled && input.mainnetApproved)) {
     throw new Error(
       "Base mainnet x402 requires REAL_PAYMENTS_ENABLED=true and X402_MAINNET_APPROVED=true. Refusing to start.",
     );
-  }
-  if (input.network === "base" && input.verifyPriceUsd !== 0.005) {
-    throw new Error("Live Base verify price must be X402_VERIFY_PRICE_USD=0.005. Refusing to start.");
   }
   if (input.network === "base" && !input.facilitatorUrl) {
     throw new Error("Live Base x402 requires X402_FACILITATOR_URL. Refusing to start.");
@@ -130,7 +148,10 @@ export function paymentRequiredHeader(input: {
 
 export type Facilitator = {
   verify(payload: unknown, requirements: unknown): Promise<{ isValid: boolean; payer?: string; invalidReason?: string }>;
-  settle(payload: unknown, requirements: unknown): Promise<{ success: boolean; transaction?: string; payer?: string; errorReason?: string }>;
+  settle(
+    payload: unknown,
+    requirements: unknown,
+  ): Promise<{ success: boolean; transaction?: string; payer?: string; errorReason?: string; network?: string }>;
 };
 
 export function httpFacilitator(baseUrl: string): Facilitator {
@@ -158,12 +179,14 @@ export function httpFacilitator(baseUrl: string): Facilitator {
         transaction?: string;
         payer?: string;
         errorReason?: string;
+        network?: string;
       };
       return {
         success: body.success === true,
         transaction: body.transaction,
         payer: body.payer,
         errorReason: body.errorReason,
+        network: body.network,
       };
     },
   };

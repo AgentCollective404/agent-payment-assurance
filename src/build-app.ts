@@ -76,6 +76,7 @@ import {
   type Facilitator,
 } from "./payments/x402-base.js";
 import { claimNonce, finishNonce, inspectPaymentPayload } from "./payments/x402-guard.js";
+import { TERMINAL_DECLINES, terminalDecline, utcMonth } from "./payments/x402-readiness.js";
 import { openApiDocument } from "./openapi.js";
 import { publicJwk, publicKeyHex, publicKeyOf, signDocument, signingKid, verifyDocument } from "./reports/signing.js";
 import { createSafeFetcher, type ChallengeFetcher } from "./scan/fetch.js";
@@ -97,6 +98,7 @@ export type BuildInput = {
   nwc?: ReceiveOnlyNwc;
   nwcInfo?: NwcWalletInfo;
   x402Facilitator?: Facilitator;
+  x402ReceiptLookup?: (network: string, transaction: string) => Promise<"confirmed" | "failed" | "pending">;
 };
 
 const runBody = z.object({
@@ -156,8 +158,17 @@ export async function buildApp(input: BuildInput): Promise<FastifyInstance> {
     paidDay.outbound += 1;
     return true;
   }
-  function realMoneyBlocked(): boolean {
-    return config.paymentsDisabled || config.x402.killSwitch;
+  let settlementFailures = 0;
+  async function tripPause(reason: string): Promise<void> {
+    await input.store.tripPaymentPause(reason, now().toISOString());
+  }
+  async function realMoneyBlocked(): Promise<boolean> {
+    if (config.paymentsDisabled || config.x402.killSwitch) return true;
+    const pause = await input.store.getPaymentPause();
+    return pause.paused;
+  }
+  function paymentBucket(request: FastifyRequest): FunnelBucket {
+    return requestBucket(request.headers, config.internalClients);
   }
   const freeUsage = new FreeUsageCounter();
   const traffic = new TrafficCounter();
@@ -354,8 +365,9 @@ export async function buildApp(input: BuildInput): Promise<FastifyInstance> {
       await noteFunnel(request, "stage:payment_proof");
     }
     if (paidPath && reply.statusCode === 200 && config.x402.enabled && request.headers["payment-signature"]) {
-      // Testnet USDC settlements are test activity, not commercial revenue.
-      await noteFunnel(request, "payment_usdc", Math.round(config.x402.verifyPriceUsd * 1_000_000), "test");
+      const bucket = paymentBucket(request);
+      const recorded = bucket === "internal_owner_test" ? "internal_owner_test" : "test";
+      await noteFunnel(request, "payment_usdc", Math.round(config.x402.verifyPriceUsd * 1_000_000), recorded);
     } else if (paidPath && reply.statusCode === 200 && request.headers.authorization) {
       const msat =
         path === "/v1/diagnostics"
@@ -613,8 +625,24 @@ export async function buildApp(input: BuildInput): Promise<FastifyInstance> {
       ? { paymentHash: "x402", amountMsat: 0 }
       : await takePayment(provider, services, config, runtime, request, reply, "advanced_verification", config.prices.advancedSats, body);
     if (!paid) return;
+    if (config.x402.enabled) {
+      const signature = headerString(request.headers["payment-signature"]);
+      const payload = decodePaymentSignature(signature);
+      const inspected = inspectPaymentPayload(payload, {
+        network: config.x402.network,
+        amount: String(Math.round(config.x402.verifyPriceUsd * 1_000_000)),
+        payTo: config.x402.payTo ?? "",
+        nowSec: Math.floor(now().getTime() / 1000),
+      });
+      const settledRow = inspected.ok ? await input.store.getSettledPayment(inspected.nonce) : null;
+      if (!settledRow) {
+        await tripPause("paid_result_without_settlement");
+        return reply.code(503).send({ error: "Paid result blocked because settlement is not confirmed.", charged: false });
+      }
+    }
     const cached = verifyCache.get(requestHash, now().getTime());
     if (cached) {
+      if (config.x402.enabled) await markX402Delivered(request);
       await recordUse(request, {
         experiment: "advanced_verification",
         amountMsat: paid.amountMsat,
@@ -625,9 +653,9 @@ export async function buildApp(input: BuildInput): Promise<FastifyInstance> {
       });
       return { cached: true, charged: true, report: cached };
     }
-    const prior = (await input.store.listExperiments()).filter((row) => row.requestHash === requestHash).length;
     let report;
     try {
+      const prior = (await input.store.listExperiments()).filter((row) => row.requestHash === requestHash).length;
       report = await advancedVerificationReport(
         fetcher,
         body.url,
@@ -638,6 +666,7 @@ export async function buildApp(input: BuildInput): Promise<FastifyInstance> {
       );
     } catch {
       if (config.x402.enabled) {
+        await tripPause("settled_payment_without_delivery");
         return reply.code(502).send({
           error: "Payment settled, but the verification check failed. No report was returned.",
           charged: true,
@@ -646,6 +675,7 @@ export async function buildApp(input: BuildInput): Promise<FastifyInstance> {
       }
       throw new HttpError(502, "Verification failed", "The check failed after payment.");
     }
+    if (config.x402.enabled) await markX402Delivered(request);
     verifyCache.set(requestHash, report, now().getTime());
     await recordUse(request, {
       experiment: "advanced_verification",
@@ -752,6 +782,16 @@ export async function buildApp(input: BuildInput): Promise<FastifyInstance> {
     return reply.type("text/html; charset=utf-8").send(renderDashboard(snapshot));
   });
 
+  app.post("/v1/ops/x402/resume", async (request, reply) => {
+    const token = config.x402.operatorToken;
+    const presented = headerString(request.headers["x-tavern-operator"]);
+    if (!token || !presented || presented !== token) {
+      return reply.code(403).send({ error: "Only a person with the operator token can restart payments.", resumed: false });
+    }
+    await input.store.clearPaymentPause(now().toISOString());
+    return { resumed: true, paused: false };
+  });
+
   app.get("/v1/experiments", async () => ({
     catalog: experimentCatalog(config),
     totals: summarizeExperiments(await input.store.listExperiments()),
@@ -776,6 +816,27 @@ export async function buildApp(input: BuildInput): Promise<FastifyInstance> {
     funnel: await funnelSnapshot(),
   }));
 
+  async function markX402Delivered(request: FastifyRequest): Promise<void> {
+    const signature = headerString(request.headers["payment-signature"]);
+    const payload = decodePaymentSignature(signature);
+    const inspected = inspectPaymentPayload(payload, {
+      network: config.x402.network,
+      amount: String(Math.round(config.x402.verifyPriceUsd * 1_000_000)),
+      payTo: config.x402.payTo ?? "",
+      nowSec: Math.floor(now().getTime() / 1000),
+    });
+    if (!inspected.ok) return;
+    await input.store.markSettledDelivered(inspected.nonce);
+    await input.store.markPendingDelivered(inspected.nonce);
+    if (inspected.payer) {
+      await input.store.recordPayerDay({
+        day: utcDay(now()),
+        payerId: inspected.payer.toLowerCase(),
+        bucket: paymentBucket(request) === "internal_owner_test" ? "internal_owner_test" : "test",
+      });
+    }
+  }
+
   async function settleX402(
     request: FastifyRequest,
     reply: FastifyReply,
@@ -797,8 +858,17 @@ export async function buildApp(input: BuildInput): Promise<FastifyInstance> {
       priceUsd: config.x402.verifyPriceUsd,
       description,
     });
-    if (realMoneyBlocked()) {
+    if (await realMoneyBlocked()) {
       reply.code(503).send({ error: "Real payments are stopped. Free tools stay available.", charged: false });
+      return false;
+    }
+    if (
+      !config.x402.payTo ||
+      !config.x402.approvedPayTo ||
+      config.x402.payTo.toLowerCase() !== config.x402.approvedPayTo.toLowerCase()
+    ) {
+      await tripPause("receiving_address_mismatch");
+      reply.code(503).send({ error: "Receiving address mismatch. Payments are paused.", charged: false });
       return false;
     }
     const signature = headerString(request.headers["payment-signature"]);
@@ -822,10 +892,33 @@ export async function buildApp(input: BuildInput): Promise<FastifyInstance> {
       reply.code(402).header("PAYMENT-REQUIRED", header).send({ error: inspected.reason, x402Version: 2, charged: false });
       return false;
     }
-    const claim = claimNonce(inspected.nonce, now().getTime());
+    const existingSettled = await input.store.getSettledPayment(inspected.nonce);
+    if (existingSettled?.delivered) {
+      reply.code(409).send({ error: "payment proof already used", charged: false });
+      return false;
+    }
+    const pending = await input.store.getPendingSettlement(inspected.nonce);
+    const claim = existingSettled || pending ? "ok" : claimNonce(inspected.nonce, now().getTime());
     if (claim !== "ok") {
       reply.code(409).send({ error: claim === "replay" ? "payment proof already used" : "payment proof already in progress", charged: false });
       return false;
+    }
+    const day = utcDay(now());
+    const month = utcMonth(now());
+    const payer = inspected.payer;
+    if (!existingSettled) {
+      const daily = await input.store.countSettledPayments({ day });
+      const monthly = await input.store.countSettledPayments({ month });
+      const payerDaily = payer ? await input.store.countSettledPayments({ day, payer }) : 0;
+      if (
+        daily >= config.x402.dailyPaidLimit ||
+        monthly >= config.x402.monthlySettlementLimit ||
+        (payer && payerDaily >= config.x402.dailyPayerLimit)
+      ) {
+        finishNonce(inspected.nonce, false, now().getTime());
+        reply.code(429).send({ error: "Payment cap reached. No payment was requested.", charged: false });
+        return false;
+      }
     }
     const requirements = {
       scheme: "exact",
@@ -841,15 +934,79 @@ export async function buildApp(input: BuildInput): Promise<FastifyInstance> {
       },
     };
     const facilitator = input.x402Facilitator ?? httpFacilitator(config.x402.facilitatorUrl);
-    let settledOk = false;
+    let settledOk = Boolean(existingSettled);
+    let keepClaim = false;
     try {
-      const verified = payload ? await facilitator.verify(payload, requirements) : { isValid: false };
-      if (!verified.isValid) {
-        reply.code(402).header("PAYMENT-REQUIRED", header).send({ error: verified.invalidReason ?? "payment invalid", x402Version: 2, charged: false });
+      if (!existingSettled) {
+        const verified = payload ? await facilitator.verify(payload, requirements) : { isValid: false };
+        const verifyDecline = terminalDecline(verified.invalidReason);
+        if (verifyDecline) {
+          reply.code(TERMINAL_DECLINES[verifyDecline]).send({
+            error: verifyDecline,
+            charged: false,
+            delivered: false,
+          });
+          return false;
+        }
+        if (!verified.isValid) {
+          reply.code(402).header("PAYMENT-REQUIRED", header).send({ error: verified.invalidReason ?? "payment invalid", x402Version: 2, charged: false });
+          return false;
+        }
+      }
+      let settled = existingSettled
+        ? { success: true, transaction: existingSettled.transaction ?? undefined, payer: existingSettled.payer ?? undefined }
+        : pending
+          ? await facilitator.settle(payload, requirements)
+          : await facilitator.settle(payload, requirements);
+      if (!settled.success && settled.errorReason === "settlement_pending") {
+        settled = await facilitator.settle(payload, requirements);
+      }
+      if (!settled.success && settled.errorReason === "settlement_pending") {
+        const receipt = settled.transaction && input.x402ReceiptLookup
+          ? await input.x402ReceiptLookup(settled.network ?? USDC[config.x402.network].network, settled.transaction)
+          : "pending";
+        if (receipt === "confirmed") {
+          settled = { ...settled, success: true };
+        } else if (receipt === "failed") {
+          settled = { ...settled, success: false, errorReason: "settle_exact_failed_onchain" };
+        } else {
+          await input.store.savePendingSettlement({
+            nonce: inspected.nonce,
+            transaction: settled.transaction ?? pending?.transaction ?? null,
+            network: settled.network ?? USDC[config.x402.network].network,
+            payloadJson: JSON.stringify(payload),
+            requirementsJson: JSON.stringify(requirements),
+            requestHash: resourcePath,
+            payer,
+            createdAt: now().toISOString(),
+            delivered: false,
+          });
+          keepClaim = true;
+          reply.code(202).send({
+            error: "settlement_pending",
+            settlement: "pending",
+            charged: false,
+            delivered: false,
+            retry_payment: false,
+            transaction: settled.transaction ?? pending?.transaction ?? null,
+          });
+          return false;
+        }
+      }
+      const settleDecline = terminalDecline(settled.errorReason);
+      if (!settled.success && settleDecline) {
+        reply.code(TERMINAL_DECLINES[settleDecline]).send({
+          error: settleDecline,
+          charged: false,
+          delivered: false,
+        });
         return false;
       }
-      const settled = await facilitator.settle(payload, requirements);
       if (!settled.success) {
+        settlementFailures += 1;
+        if (settlementFailures >= config.x402.settlementFailureLimit) {
+          await tripPause("repeated_settlement_failures");
+        }
         reply.code(402).header("PAYMENT-REQUIRED", header).send({
           error: settled.errorReason ?? "settlement failed",
           x402Version: 2,
@@ -858,18 +1015,35 @@ export async function buildApp(input: BuildInput): Promise<FastifyInstance> {
         });
         return false;
       }
-      if (!bumpDaily("paid")) {
-        reply.code(429).send({
-          error: "Payment settled, but the daily paid-call limit was reached. No report was returned.",
-          charged: true,
-          settlement: "settled",
-        });
-        settledOk = true;
+      settlementFailures = 0;
+      const recorded = await input.store.recordSettledPayment({
+        nonce: inspected.nonce,
+        payer: settled.payer ?? payer,
+        day,
+        month,
+        amountAtomic: amount,
+        transaction: settled.transaction ?? null,
+        delivered: false,
+        bucket: paymentBucket(request),
+        createdAt: now().toISOString(),
+      });
+      if (recorded === "duplicate" && existingSettled?.delivered) {
+        await tripPause("double_charge");
+        reply.code(409).send({ error: "payment proof already used", charged: false });
+        return false;
+      }
+      if (recorded === "duplicate" && !existingSettled) {
+        await tripPause("double_charge");
+        reply.code(503).send({ error: "Duplicate settlement detected. Payments are paused.", charged: false });
         return false;
       }
       settledOk = true;
       return true;
     } catch {
+      settlementFailures += 1;
+      if (settlementFailures >= config.x402.settlementFailureLimit) {
+        await tripPause("repeated_settlement_failures");
+      }
       reply.code(503).send({
         error: "Facilitator unavailable or settlement outcome unclear. No report was returned.",
         charged: settledOk,
@@ -877,17 +1051,18 @@ export async function buildApp(input: BuildInput): Promise<FastifyInstance> {
       });
       return false;
     } finally {
-      finishNonce(inspected.nonce, settledOk, now().getTime());
+      if (!keepClaim) finishNonce(inspected.nonce, settledOk, now().getTime());
+      else finishNonce(inspected.nonce, false, now().getTime());
     }
   }
 
   async function funnelSnapshot(): Promise<Record<string, unknown>> {
     const daily = (await input.store.listFunnelDays()).flatMap((row) => {
-      if (row.bucket !== "commercial" && row.bucket !== "internal" && row.bucket !== "test") return [];
+      if (row.bucket !== "commercial" && row.bucket !== "internal" && row.bucket !== "test" && row.bucket !== "internal_owner_test") return [];
       return [{ ...row, bucket: row.bucket } satisfies FunnelDayRow];
     });
     const payerDays = (await input.store.listPayerDays()).flatMap((row) => {
-      if (row.bucket !== "commercial" && row.bucket !== "internal" && row.bucket !== "test") return [];
+      if (row.bucket !== "commercial" && row.bucket !== "internal" && row.bucket !== "test" && row.bucket !== "internal_owner_test") return [];
       return [{ ...row, bucket: row.bucket } satisfies PayerDayRow];
     });
     const snapshot = funnel.snapshot({

@@ -53,6 +53,7 @@ describe("x402 base provider", () => {
         enabled: true,
         network: "base",
         payTo: "0x1111111111111111111111111111111111111111",
+        approvedPayTo: "0x1111111111111111111111111111111111111111",
         realPaymentsEnabled: false,
         mainnetApproved: false,
       }),
@@ -62,8 +63,10 @@ describe("x402 base provider", () => {
         enabled: true,
         network: "base-sepolia",
         payTo: "0x1111111111111111111111111111111111111111",
+        approvedPayTo: "0x1111111111111111111111111111111111111111",
         realPaymentsEnabled: false,
         mainnetApproved: false,
+        verifyPriceUsd: 0.005,
       }),
     ).not.toThrow();
   });
@@ -74,10 +77,19 @@ describe("x402 base provider", () => {
         enabled: true,
         network: "base-sepolia",
         payTo: "0x1111111111111111111111111111111111111111",
+        approvedPayTo: "0x1111111111111111111111111111111111111111",
         facilitatorUrl: "https://x402.org/facilitator",
         mainnetApproved: false,
         verifyPriceUsd: 0.005,
         diagnosticsPriceUsd: 0.01,
+        killSwitch: false,
+        dailyPaidLimit: 100,
+        dailyPayerLimit: 20,
+        monthlySettlementLimit: 1000,
+        priceCeilingUsd: 0.05,
+        settlementFailureLimit: 3,
+        operatorToken: null,
+        dailyOutboundLimit: 1000,
       },
     });
     const store = createMemoryStore();
@@ -111,7 +123,8 @@ describe("x402 base provider", () => {
     const decoded = JSON.parse(Buffer.from(String(required), "base64").toString("utf8")) as {
       x402Version: number;
       accepts: Array<{ scheme: string; network: string; amount: string; asset: string }>;
-      extensions: { bazaar: { description: string } };
+      extensions: { bazaar: { description: string; schema: { $schema: string } } };
+      resource: { serviceName: string };
     };
     expect(decoded.x402Version).toBe(2);
     expect(decoded.accepts[0]).toMatchObject({
