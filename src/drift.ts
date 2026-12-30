@@ -1,8 +1,9 @@
 import { decodeInvoice } from "./protocol/bolt11.js";
 import { parseL402Header, wwwAuthenticateHeader, type HeaderMap } from "./protocol/parse.js";
-import type { ChallengeFetcher, FetchedChallenge } from "./scan/fetch.js";
+import type { ChallengeFetcher, FetchedChallenge, ProbeRequest } from "./scan/fetch.js";
 import { assertPublicHttpUrl } from "./scan/ssrf.js";
 import { SsrfError } from "./http/errors.js";
+import { inspectFetch } from "./scan/inspect.js";
 
 export type DriftInput = {
   url: string;
@@ -10,6 +11,8 @@ export type DriftInput = {
   expected_network?: string;
   expected_asset?: string;
   catalog_url?: string;
+  method?: ProbeRequest["method"];
+  json?: unknown;
 };
 
 export type DriftMismatch = {
@@ -48,6 +51,10 @@ export type DriftReport = {
   summary: string;
   operator_decides: true;
   disclaimer: string;
+  method: "GET" | "HEAD" | "POST";
+  payment_determination: "payment_requested" | "no_payment_requested" | "could_not_determine";
+  payment_determination_reason: string;
+  suggested_method: "POST" | null;
 };
 
 type Offer = { amount: string | null; network: string | null; asset: string | null };
@@ -68,7 +75,8 @@ export async function catalogDrift(fetcher: ChallengeFetcher, input: DriftInput,
   assertPublicHttpUrl(input.url);
   if (input.catalog_url) assertPublicHttpUrl(input.catalog_url);
 
-  const liveFetch = await fetchOrNull(fetcher, input.url);
+  const liveFetch = await fetchOrNull(fetcher, input.url, { method: input.method, json: input.json });
+  const scan = liveFetch ? inspectFetch(liveFetch, now.toISOString()) : null;
   const offers = liveFetch ? liveOffers(liveFetch) : [];
   const protocols = liveFetch ? liveProtocols(liveFetch) : [];
   const declared = await resolveDeclared(fetcher, input, liveFetch);
@@ -105,6 +113,12 @@ export async function catalogDrift(fetcher: ChallengeFetcher, input: DriftInput,
     summary: summarize(driftDetected, mismatches, declared.source, liveFetch),
     operator_decides: true,
     disclaimer: DISCLAIMER,
+    method: scan?.method ?? input.method ?? "GET",
+    payment_determination: scan?.payment_determination ?? "could_not_determine",
+    payment_determination_reason:
+      scan?.payment_determination_reason ??
+      `${input.method ?? "GET"} did not return a response, so this check could not determine whether the endpoint requests payment.`,
+    suggested_method: scan?.suggested_method ?? ((input.method ?? "GET") === "POST" ? null : "POST"),
   };
 }
 
@@ -390,9 +404,10 @@ function summarize(
   return mismatches[0]?.message ?? "The live response could not be matched to the declared terms.";
 }
 
-async function fetchOrNull(fetcher: ChallengeFetcher, url: string): Promise<FetchedChallenge | null> {
+async function fetchOrNull(fetcher: ChallengeFetcher, url: string, probe?: ProbeRequest): Promise<FetchedChallenge | null> {
   try {
-    return await fetcher(url);
+    const fetched = await fetcher(url, probe);
+    return { ...fetched, method: fetched.method ?? probe?.method ?? "GET" };
   } catch (error) {
     if (error instanceof SsrfError) throw error;
     return null;

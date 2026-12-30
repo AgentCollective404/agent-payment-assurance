@@ -23,15 +23,15 @@ Version ${APP_VERSION}. All checks below are free. Real payments are off. Mock i
 
 Streamable HTTP, no auth: ${PUBLIC_ORIGIN}/mcp
 
-- \`scan_endpoint\`: fetch one URL and report whether its 402 challenge is well-formed.
+- \`scan_endpoint\`: fetch one URL with GET by default and report whether that method returned a well-formed 402 challenge. Optional \`method\` and \`json\` are accepted. POST is not sent unless requested.
 - \`check_catalog_drift\`: compare live payment terms with a declared or expected price.
 - \`start_simulator_run\`: create a zero-funds lab run and return scenario URLs.
 - \`get_readiness_report\`: return the signed report for a run. Set \`finish: true\` to grade it.
 
 ## REST
 
-- \`POST /v1/vet\`: free preflight of one caller-supplied URL. Does not pay.
-- \`POST /v1/drift\`: free declared-versus-live price check. Does not pay.
+- \`POST /v1/vet\`: free preflight of one caller-supplied URL. Default method GET. Optional \`method\` (\`GET\`, \`HEAD\`, \`POST\`) and small JSON \`json\` body. Does not pay. A 404, 405, or other unsettled status is \`could_not_determine\`, not "no payment required".
+- \`POST /v1/drift\`: free declared-versus-live price check. Same optional method and JSON body. Does not pay.
 - \`POST /v1/lab/runs\`: free simulator lab. Mock invoices only.
 - Experimental prices, listed in USD first: advanced verification $${config.x402.verifyPriceUsd}, deep diagnostics $${config.x402.diagnosticsPriceUsd}. Lightning amounts are secondary: deep diagnostics ${config.prices.deepDiagnosticsSats} sats. Settled only by the mock provider while real payments are off.
 

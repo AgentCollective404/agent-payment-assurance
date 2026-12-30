@@ -33,7 +33,9 @@ Content-Type: application/json
 { "url": "https://merchant.example/paid" }
 \`\`\`
 
-Example response fields: \`report_type\` (\`agent-tavern.preflight.v1\`), \`price_msat\` (0), \`charged\` (false), \`http_status\`, \`tls\`, \`well_formed\`, \`protocols\`, \`issues\`, \`risks\`, \`operator_decides\` (true).
+Example response fields: \`report_type\` (\`agent-tavern.preflight.v1\`), \`price_msat\` (0), \`charged\` (false), \`http_status\`, \`tls\`, \`well_formed\`, \`protocols\`, \`issues\`, \`risks\`, \`operator_decides\` (true), \`method\`, \`payment_determination\`, \`payment_determination_reason\`, \`suggested_method\`.
+
+Default method is GET. \`method\` may be \`GET\`, \`HEAD\`, or \`POST\`. A JSON \`json\` body is accepted only with POST and is capped at 4096 bytes. The check does not send POST unless asked. If GET returns 404 or 405, the result is \`could_not_determine\` and may suggest POST. "No payment requested" applies only to the method that was tested.
 
 ## POST /v1/drift
 
@@ -57,7 +59,7 @@ Example response fields: \`report_type\` (\`agent-tavern.drift.v1\`), \`price_ms
 
 Connect to \`${PUBLIC_ORIGIN}/mcp\` with streamable HTTP. No API key.
 
-- \`scan_endpoint\` — \`{ "url": "https://merchant.example/paid" }\`. Returns protocols, http_status, tls, well_formed, issues, and risks.
+- \`scan_endpoint\` — \`{ "url": "https://merchant.example/paid", "method": "GET" }\`. Optional \`method\` and \`json\`. Returns protocols, http_status, well_formed, issues, method, and payment_determination.
 - \`check_catalog_drift\` — \`{ "url": "https://merchant.example/paid", "expected_amount": "10000" }\`. Returns drift_detected, declared, live, and mismatches.
 - \`start_simulator_run\` — \`{ "spend_limit_msat": 100000, "accepted_networks": ["mock:lightning"] }\`. Returns run_id and scenario URLs.
 - \`get_readiness_report\` — \`{ "run_id": "run_...", "finish": true }\`. Returns the signed readiness report.

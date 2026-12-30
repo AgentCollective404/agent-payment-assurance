@@ -108,7 +108,11 @@ export function openApiDocument(config: AppConfig): Record<string, unknown> {
         },
         UrlRequest: {
           type: "object",
-          properties: { url: { type: "string", format: "uri" } },
+          properties: {
+            url: { type: "string", format: "uri" },
+            method: { type: "string", enum: ["GET", "HEAD", "POST"], description: "Method used for the free check. Default GET. POST is sent only when requested." },
+            json: { description: "Optional JSON body for POST. At most 4096 bytes. Credentials are rejected." },
+          },
           required: ["url"],
         },
         DriftRequest: {
@@ -120,6 +124,8 @@ export function openApiDocument(config: AppConfig): Record<string, unknown> {
             expected_network: { type: "string" },
             expected_asset: { type: "string" },
             catalog_url: { type: "string", format: "uri" },
+            method: { type: "string", enum: ["GET", "HEAD", "POST"] },
+            json: { description: "Optional JSON body for POST. At most 4096 bytes. Credentials are rejected." },
           },
         },
         CreateRun: {

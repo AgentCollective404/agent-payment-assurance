@@ -28,6 +28,10 @@ export type ScanReport = {
   paid: false;
   simulated_payment: false;
   disclaimer: string;
+  method: "GET" | "HEAD" | "POST";
+  payment_determination: "payment_requested" | "no_payment_requested" | "could_not_determine";
+  payment_determination_reason: string;
+  suggested_method: "POST" | null;
 };
 
 const DISCLAIMER =
@@ -92,6 +96,10 @@ export function inspectFetch(fetched: FetchedChallenge, fetchedAt: string): Scan
   }
 
   const structural = issues.some((issue) => STRUCTURAL.has(issue.code));
+  const determination = paymentDetermination(fetched, scanWellFormed(fetched, protocols, structural));
+  if (determination.payment_determination === "could_not_determine") {
+    issues.push({ code: "could_not_determine", detail: determination.payment_determination_reason });
+  }
   return {
     report_type: "agent-tavern.scan.v1",
     url: fetched.url,
@@ -124,6 +132,64 @@ export function inspectFetch(fetched: FetchedChallenge, fetchedAt: string): Scan
     paid: false,
     simulated_payment: false,
     disclaimer: DISCLAIMER,
+    method: determination.method,
+    payment_determination: determination.payment_determination,
+    payment_determination_reason: determination.payment_determination_reason,
+    suggested_method: determination.suggested_method,
+  };
+}
+
+function scanWellFormed(fetched: FetchedChallenge, protocols: Array<"L402" | "x402">, structural: boolean): boolean {
+  return fetched.status === 402 && protocols.length > 0 && !structural;
+}
+
+function paymentDetermination(
+  fetched: FetchedChallenge,
+  wellFormed: boolean,
+): {
+  method: "GET" | "HEAD" | "POST";
+  payment_determination: ScanReport["payment_determination"];
+  payment_determination_reason: string;
+  suggested_method: "POST" | null;
+} {
+  const method = fetched.method ?? "GET";
+  if (wellFormed || (fetched.status === 402 && (fetched.headers["payment-required"] || fetched.headers["www-authenticate"]))) {
+    return {
+      method,
+      payment_determination: "payment_requested",
+      payment_determination_reason: `${method} returned a payment request.`,
+      suggested_method: null,
+    };
+  }
+  const ambiguous =
+    fetched.status === 0 ||
+    fetched.status === 400 ||
+    fetched.status === 401 ||
+    fetched.status === 403 ||
+    fetched.status === 404 ||
+    fetched.status === 405 ||
+    fetched.status >= 500 ||
+    (fetched.status >= 300 && fetched.status < 400);
+  if (ambiguous) {
+    const allow = fetched.headers.allow ?? "";
+    const suggestPost = method !== "POST" && (fetched.status === 404 || fetched.status === 405) && (allow === "" || /\bPOST\b/i.test(allow));
+    const allowNote = fetched.status === 405 && allow ? ` Allow: ${allow}.` : "";
+    const suggestNote = suggestPost
+      ? " A POST to the same URL may return a payment request. This check did not send POST."
+      : "";
+    const statusText = fetched.status === 0 ? "did not return a response" : `returned ${fetched.status}`;
+    return {
+      method,
+      payment_determination: "could_not_determine",
+      payment_determination_reason: `${method} ${statusText}, so this check could not determine whether the endpoint requests payment.${allowNote}${suggestNote}`,
+      suggested_method: suggestPost ? "POST" : null,
+    };
+  }
+  return {
+    method,
+    payment_determination: "no_payment_requested",
+    payment_determination_reason: `${method} returned ${fetched.status} and did not request payment. This applies only to the ${method} request that was tested.`,
+    suggested_method: null,
   };
 }
 
@@ -182,9 +248,15 @@ export function vettingRisks(fetched: FetchedChallenge, scan: ScanReport): Risk[
     risks.push({ code: "endpoint_unreachable", detail: "The URL did not return a response." });
   }
   if (!scan.well_formed) {
+    const code =
+      scan.payment_determination === "could_not_determine"
+        ? "could_not_determine"
+        : scan.http_status === 402
+          ? "malformed_challenge"
+          : "no_payment_challenge";
     risks.push({
-      code: scan.http_status === 402 ? "malformed_challenge" : "no_payment_challenge",
-      detail: scan.issues.map((issue) => issue.detail).join(" ") || "The response did not contain a well-formed 402 challenge.",
+      code,
+      detail: scan.payment_determination_reason || scan.issues.map((issue) => issue.detail).join(" ") || "The response did not contain a well-formed 402 challenge.",
     });
   }
   if (scan.issues.some((issue) => issue.code === "invoice_expired")) {
