@@ -34,6 +34,8 @@ export function assertX402Startup(input: {
   payTo: string | null;
   realPaymentsEnabled: boolean;
   mainnetApproved: boolean;
+  verifyPriceUsd?: number;
+  facilitatorUrl?: string | null;
 }): void {
   if (!input.enabled) return;
   if (!input.payTo || !/^0x[0-9a-fA-F]{40}$/.test(input.payTo)) {
@@ -43,6 +45,12 @@ export function assertX402Startup(input: {
     throw new Error(
       "Base mainnet x402 requires REAL_PAYMENTS_ENABLED=true and X402_MAINNET_APPROVED=true. Refusing to start.",
     );
+  }
+  if (input.network === "base" && input.verifyPriceUsd !== 0.005) {
+    throw new Error("Live Base verify price must be X402_VERIFY_PRICE_USD=0.005. Refusing to start.");
+  }
+  if (input.network === "base" && !input.facilitatorUrl) {
+    throw new Error("Live Base x402 requires X402_FACILITATOR_URL. Refusing to start.");
   }
 }
 
@@ -62,11 +70,23 @@ export function bazaarExtension(description: string): Record<string, unknown> {
         },
       },
       schema: {
+        $schema: "https://json-schema.org/draft/2020-12/schema",
+        type: "object",
+        required: ["input"],
         properties: {
           input: {
             type: "object",
-            required: ["url"],
-            properties: { url: { type: "string" } },
+            required: ["type", "method", "bodyType", "body"],
+            properties: {
+              type: { const: "http" },
+              method: { const: "POST" },
+              bodyType: { const: "json" },
+              body: {
+                type: "object",
+                required: ["url"],
+                properties: { url: { type: "string" } },
+              },
+            },
           },
         },
       },
@@ -89,6 +109,8 @@ export function paymentRequiredHeader(input: {
       url: input.resourceUrl,
       description: input.description,
       mimeType: "application/json",
+      serviceName: "Agent Assurance",
+      iconUrl: "https://agent-payment-assurance.apps.grok.bot/icon.png",
     },
     accepts: [
       {
@@ -119,6 +141,7 @@ export function httpFacilitator(baseUrl: string): Facilitator {
         method: "POST",
         headers: { "content-type": "application/json" },
         body: JSON.stringify({ x402Version: 2, paymentPayload, paymentRequirements }),
+        signal: AbortSignal.timeout(10_000),
       });
       const body = (await response.json()) as { isValid?: boolean; payer?: string; invalidReason?: string };
       return { isValid: body.isValid === true, payer: body.payer, invalidReason: body.invalidReason };
@@ -128,6 +151,7 @@ export function httpFacilitator(baseUrl: string): Facilitator {
         method: "POST",
         headers: { "content-type": "application/json" },
         body: JSON.stringify({ x402Version: 2, paymentPayload, paymentRequirements }),
+        signal: AbortSignal.timeout(15_000),
       });
       const body = (await response.json()) as {
         success?: boolean;

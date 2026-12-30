@@ -75,6 +75,7 @@ import {
   USDC,
   type Facilitator,
 } from "./payments/x402-base.js";
+import { claimNonce, finishNonce, inspectPaymentPayload } from "./payments/x402-guard.js";
 import { openApiDocument } from "./openapi.js";
 import { publicJwk, publicKeyHex, publicKeyOf, signDocument, signingKid, verifyDocument } from "./reports/signing.js";
 import { createSafeFetcher, type ChallengeFetcher } from "./scan/fetch.js";
@@ -138,6 +139,26 @@ export async function buildApp(input: BuildInput): Promise<FastifyInstance> {
   const kid = signingKid(publicKey);
   const real = realPaymentsActive(config);
   const verifyCache = new TtlCache<Record<string, unknown>>(config.verifyCacheTtlSec * 1000);
+  const paidDay = { day: "", paid: 0, outbound: 0 };
+  function bumpDaily(kind: "paid" | "outbound"): boolean {
+    const day = utcDay(now());
+    if (paidDay.day !== day) {
+      paidDay.day = day;
+      paidDay.paid = 0;
+      paidDay.outbound = 0;
+    }
+    if (kind === "paid") {
+      if (paidDay.paid >= config.x402.dailyPaidLimit) return false;
+      paidDay.paid += 1;
+      return true;
+    }
+    if (paidDay.outbound >= config.x402.dailyOutboundLimit) return false;
+    paidDay.outbound += 1;
+    return true;
+  }
+  function realMoneyBlocked(): boolean {
+    return config.paymentsDisabled || config.x402.killSwitch;
+  }
   const freeUsage = new FreeUsageCounter();
   const traffic = new TrafficCounter();
   const funnel = new FunnelCounter();
@@ -548,6 +569,9 @@ export async function buildApp(input: BuildInput): Promise<FastifyInstance> {
   });
 
   app.post("/v1/diagnostics", limit(config), async (request, reply) => {
+    if (config.x402.enabled || real) {
+      return reply.code(503).send({ error: "Only POST /v1/verify can take payment.", charged: false });
+    }
     const body = parseBody(urlBody, request.body);
     assertPublicHttpUrl(body.url);
     const paid = await takePayment(provider, services, config, runtime, request, reply, "diagnostics", config.prices.deepDiagnosticsSats, body);
@@ -579,6 +603,9 @@ export async function buildApp(input: BuildInput): Promise<FastifyInstance> {
     assertPublicHttpUrl(body.url);
     const requestHash = hashRequestBody({ url: body.url, tier: "advanced" });
     if (config.x402.enabled) {
+      if (!bumpDaily("outbound")) {
+        return reply.code(429).send({ error: "Daily outbound-check limit reached.", charged: false });
+      }
       const settled = await settleX402(request, reply, body.url);
       if (!settled) return;
     }
@@ -599,14 +626,26 @@ export async function buildApp(input: BuildInput): Promise<FastifyInstance> {
       return { cached: true, charged: true, report: cached };
     }
     const prior = (await input.store.listExperiments()).filter((row) => row.requestHash === requestHash).length;
-    const report = await advancedVerificationReport(
-      fetcher,
-      body.url,
-      { paymentHash: paid.paymentHash, amountMsat: paid.amountMsat, simulated: !real },
-      prior,
-      config.signingPrivateKey,
-      now(),
-    );
+    let report;
+    try {
+      report = await advancedVerificationReport(
+        fetcher,
+        body.url,
+        { paymentHash: paid.paymentHash, amountMsat: paid.amountMsat, simulated: !config.x402.enabled && !real },
+        prior,
+        config.signingPrivateKey,
+        now(),
+      );
+    } catch {
+      if (config.x402.enabled) {
+        return reply.code(502).send({
+          error: "Payment settled, but the verification check failed. No report was returned.",
+          charged: true,
+          settlement: "settled",
+        });
+      }
+      throw new HttpError(502, "Verification failed", "The check failed after payment.");
+    }
     verifyCache.set(requestHash, report, now().getTime());
     await recordUse(request, {
       experiment: "advanced_verification",
@@ -620,6 +659,9 @@ export async function buildApp(input: BuildInput): Promise<FastifyInstance> {
   });
 
   app.post("/v1/regression", limit(config), async (request, reply) => {
+    if (config.x402.enabled || real) {
+      return reply.code(503).send({ error: "Only POST /v1/verify can take payment.", charged: false });
+    }
     const body = parseBody(z.object({ run_id: z.string().min(4).max(80) }), request.body);
     const existing = await input.store.getReport(body.run_id);
     if (!existing) throw new HttpError(404, "Report not ready", "Finish the lab run before requesting a regression report.");
@@ -664,6 +706,9 @@ export async function buildApp(input: BuildInput): Promise<FastifyInstance> {
   });
 
   app.post("/v1/live-test", limit(config), async (request, reply) => {
+    if (config.x402.enabled || real) {
+      return reply.code(503).send({ error: "Only POST /v1/verify can take payment.", charged: false });
+    }
     const body = request.body ?? {};
     const paid = await takePayment(provider, services, config, runtime, request, reply, "live_test", config.prices.liveTestSats, body);
     if (!paid) return;
@@ -752,19 +797,40 @@ export async function buildApp(input: BuildInput): Promise<FastifyInstance> {
       priceUsd: config.x402.verifyPriceUsd,
       description,
     });
+    if (realMoneyBlocked()) {
+      reply.code(503).send({ error: "Real payments are stopped. Free tools stay available.", charged: false });
+      return false;
+    }
     const signature = headerString(request.headers["payment-signature"]);
     if (!signature) {
       reply.code(402).header("PAYMENT-REQUIRED", header).send({
         error: "PAYMENT-SIGNATURE header is required",
         x402Version: 2,
+        charged: false,
       });
       return false;
     }
     const payload = decodePaymentSignature(signature);
+    const amount = String(Math.round(config.x402.verifyPriceUsd * 1_000_000));
+    const inspected = inspectPaymentPayload(payload, {
+      network: config.x402.network,
+      amount,
+      payTo: config.x402.payTo ?? "",
+      nowSec: Math.floor(now().getTime() / 1000),
+    });
+    if (!inspected.ok) {
+      reply.code(402).header("PAYMENT-REQUIRED", header).send({ error: inspected.reason, x402Version: 2, charged: false });
+      return false;
+    }
+    const claim = claimNonce(inspected.nonce, now().getTime());
+    if (claim !== "ok") {
+      reply.code(409).send({ error: claim === "replay" ? "payment proof already used" : "payment proof already in progress", charged: false });
+      return false;
+    }
     const requirements = {
       scheme: "exact",
       network: USDC[config.x402.network].network,
-      amount: String(Math.round(config.x402.verifyPriceUsd * 1_000_000)),
+      amount,
       asset: USDC[config.x402.network].asset,
       payTo: config.x402.payTo,
       maxTimeoutSeconds: 60,
@@ -775,17 +841,44 @@ export async function buildApp(input: BuildInput): Promise<FastifyInstance> {
       },
     };
     const facilitator = input.x402Facilitator ?? httpFacilitator(config.x402.facilitatorUrl);
-    const verified = payload ? await facilitator.verify(payload, requirements) : { isValid: false };
-    if (!verified.isValid) {
-      reply.code(402).header("PAYMENT-REQUIRED", header).send({ error: verified.invalidReason ?? "payment invalid", x402Version: 2 });
+    let settledOk = false;
+    try {
+      const verified = payload ? await facilitator.verify(payload, requirements) : { isValid: false };
+      if (!verified.isValid) {
+        reply.code(402).header("PAYMENT-REQUIRED", header).send({ error: verified.invalidReason ?? "payment invalid", x402Version: 2, charged: false });
+        return false;
+      }
+      const settled = await facilitator.settle(payload, requirements);
+      if (!settled.success) {
+        reply.code(402).header("PAYMENT-REQUIRED", header).send({
+          error: settled.errorReason ?? "settlement failed",
+          x402Version: 2,
+          charged: false,
+          settlement: "failed",
+        });
+        return false;
+      }
+      if (!bumpDaily("paid")) {
+        reply.code(429).send({
+          error: "Payment settled, but the daily paid-call limit was reached. No report was returned.",
+          charged: true,
+          settlement: "settled",
+        });
+        settledOk = true;
+        return false;
+      }
+      settledOk = true;
+      return true;
+    } catch {
+      reply.code(503).send({
+        error: "Facilitator unavailable or settlement outcome unclear. No report was returned.",
+        charged: settledOk,
+        settlement: settledOk ? "settled" : "unknown",
+      });
       return false;
+    } finally {
+      finishNonce(inspected.nonce, settledOk, now().getTime());
     }
-    const settled = await facilitator.settle(payload, requirements);
-    if (!settled.success) {
-      reply.code(402).header("PAYMENT-REQUIRED", header).send({ error: settled.errorReason ?? "settlement failed", x402Version: 2 });
-      return false;
-    }
-    return true;
   }
 
   async function funnelSnapshot(): Promise<Record<string, unknown>> {

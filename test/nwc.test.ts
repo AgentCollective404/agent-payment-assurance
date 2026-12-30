@@ -156,30 +156,12 @@ describe("receive-only NWC", () => {
     expect(redactSecrets(`failed ${uri}`, uri)).toBe("failed [redacted]");
 
     const challenge = await app.inject({ method: "POST", url: "/v1/live-test", payload: {} });
-    expect(challenge.statusCode).toBe(402);
-    expect(challenge.json().simulated).toBe(false);
-    expect(challenge.json().real_funds).toBe(true);
-    expect(challenge.json().l402.invoice.startsWith("lnbc")).toBe(true);
-    expect(challenge.json().l402.payment_hash).toBe(paymentHash);
-
-    const early = await app.inject({
-      method: "POST",
-      url: "/v1/live-test",
-      payload: {},
-      headers: { authorization: `L402 ${challenge.json().l402.macaroon}:${preimage}` },
-    });
-    expect(early.statusCode).toBe(402);
-
-    settled = true;
-    const paid = await app.inject({
-      method: "POST",
-      url: "/v1/live-test",
-      payload: {},
-      headers: { authorization: `L402 ${challenge.json().l402.macaroon}:${preimage}` },
-    });
-    expect(paid.statusCode).toBe(200);
-    expect(paid.json()).toMatchObject({ provider: "nwc", simulated: false, real_funds: true, preimage_verified: true });
-    expect(paid.json().preimage).toBeUndefined();
+    expect(challenge.statusCode).toBe(503);
+    expect(challenge.json().charged).toBe(false);
+    const diagnostics = await app.inject({ method: "POST", url: "/v1/diagnostics", payload: { url: "https://example.com/paid" } });
+    expect(diagnostics.statusCode).toBe(503);
+    expect(settled).toBe(false);
+    expect(paymentHash).toHaveLength(64);
     await app.close();
     await store.close();
   });

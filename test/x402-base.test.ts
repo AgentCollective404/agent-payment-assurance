@@ -5,6 +5,32 @@ import { createMemoryStore } from "../src/db/sqlite-store.js";
 import { assertX402Startup, paymentRequiredHeader } from "../src/payments/x402-base.js";
 import { testApp } from "./helpers.js";
 
+function paymentProof(nonce: string, overrides: { amount?: string } = {}): string {
+  const amount = overrides.amount ?? "5000";
+  return Buffer.from(
+    JSON.stringify({
+      x402Version: 2,
+      accepted: {
+        scheme: "exact",
+        network: "eip155:84532",
+        amount,
+        asset: "0x036CbD53842c5426634e7929541eC2318f3dCF7e",
+        payTo: "0x1111111111111111111111111111111111111111",
+      },
+      payload: {
+        authorization: {
+          from: "0x2222222222222222222222222222222222222222",
+          to: "0x1111111111111111111111111111111111111111",
+          value: amount,
+          validAfter: 0,
+          validBefore: 4_000_000_000,
+          nonce,
+        },
+      },
+    }),
+  ).toString("base64");
+}
+
 describe("x402 base provider", () => {
   it("stays off by default and keeps verify on the mock paywall", async () => {
     const harness = await testApp();
@@ -95,14 +121,35 @@ describe("x402 base provider", () => {
       asset: "0x036CbD53842c5426634e7929541eC2318f3dCF7e",
     });
     expect(decoded.extensions.bazaar.description.startsWith("Use this when")).toBe(true);
+    expect(decoded.extensions.bazaar.schema.$schema).toBe("https://json-schema.org/draft/2020-12/schema");
+    expect(decoded.resource.serviceName).toBe("Agent Assurance");
 
     const paid = await app.inject({
       method: "POST",
       url: "/v1/verify",
-      headers: { "payment-signature": Buffer.from(JSON.stringify({ x402Version: 2 })).toString("base64") },
+      headers: { "payment-signature": paymentProof("nonce-1") },
       payload: { url: "https://example.com/paid" },
     });
     expect(paid.statusCode).toBe(200);
+    const replay = await app.inject({
+      method: "POST",
+      url: "/v1/verify",
+      headers: { "payment-signature": paymentProof("nonce-1") },
+      payload: { url: "https://example.com/paid" },
+    });
+    expect(replay.statusCode).toBe(409);
+    expect(replay.json().charged).toBe(false);
+    const wrongAmount = await app.inject({
+      method: "POST",
+      url: "/v1/verify",
+      headers: { "payment-signature": paymentProof("nonce-2", { amount: "1" }) },
+      payload: { url: "https://example.com/paid" },
+    });
+    expect(wrongAmount.statusCode).toBe(402);
+    expect(wrongAmount.json().charged).toBe(false);
+    const diagnostics = await app.inject({ method: "POST", url: "/v1/diagnostics", payload: { url: "https://example.com/paid" } });
+    expect(diagnostics.statusCode).toBe(503);
+    expect(diagnostics.json().charged).toBe(false);
     const experiments = await app.inject({ method: "GET", url: "/v1/experiments" });
     expect(experiments.json().funnel.test.successful_payments).toMatchObject({
       count: 1,

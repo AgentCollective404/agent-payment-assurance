@@ -49,6 +49,9 @@ const envSchema = z.object({
   X402_MAINNET_APPROVED: z.string().optional(),
   X402_VERIFY_PRICE_USD: z.coerce.number().positive().max(100).default(0.005),
   X402_DIAGNOSTICS_PRICE_USD: z.coerce.number().positive().max(100).default(0.01),
+  X402_KILL_SWITCH: z.string().optional(),
+  X402_DAILY_PAID_LIMIT: z.coerce.number().int().positive().max(100_000).default(100),
+  X402_DAILY_OUTBOUND_LIMIT: z.coerce.number().int().positive().max(1_000_000).default(1000),
 });
 
 export type AppConfig = {
@@ -94,6 +97,9 @@ export type AppConfig = {
     mainnetApproved: boolean;
     verifyPriceUsd: number;
     diagnosticsPriceUsd: number;
+    killSwitch: boolean;
+    dailyPaidLimit: number;
+    dailyOutboundLimit: number;
   };
   reservedAdapters: {
     btcpay: { url?: string; apiKey?: string; storeId?: string };
@@ -203,6 +209,7 @@ export function createTestConfig(overrides: Partial<AppConfig> = {}): AppConfig 
     paymentProvider: "mock",
     ...overrides,
     prices: { ...base.prices, ...overrides.prices },
+    x402: { ...base.x402, ...overrides.x402 },
     reservedAdapters: overrides.reservedAdapters ?? base.reservedAdapters,
   };
 }
@@ -260,6 +267,9 @@ function configFrom(
       mainnetApproved: truthy(env.X402_MAINNET_APPROVED),
       verifyPriceUsd: env.X402_VERIFY_PRICE_USD,
       diagnosticsPriceUsd: env.X402_DIAGNOSTICS_PRICE_USD,
+      killSwitch: truthy(env.X402_KILL_SWITCH),
+      dailyPaidLimit: env.X402_DAILY_PAID_LIMIT,
+      dailyOutboundLimit: env.X402_DAILY_OUTBOUND_LIMIT,
     },
     mcpAllowedOrigins: (env.MCP_ALLOWED_ORIGINS ?? "")
       .split(",")
