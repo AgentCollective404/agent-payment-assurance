@@ -24,13 +24,18 @@ import {
 import {
   FunnelCounter,
   anonymousClientKey,
+  audienceOf,
   discoverDocument,
   discoveryHit,
+  discoveryPage,
   executionClientId,
   freeExecution,
+  mcpToolFailed,
   pricingDocument,
+  referralCategory,
   renderDashboard,
   requestBucket,
+  taskOutcome,
   toolSelection,
   type FunnelBucket,
   type FunnelDayRow,
@@ -38,6 +43,12 @@ import {
 } from "./funnel.js";
 import { PUBLIC_ORIGIN } from "./version.js";
 import type { Store } from "./db/types.js";
+
+declare module "fastify" {
+  interface FastifyRequest {
+    capturedPayload?: string;
+  }
+}
 import { EXTENSIONS } from "./extensions.js";
 import { containsWalletSecret, HttpError, problem, ProviderDisabledError, SsrfError } from "./http/errors.js";
 import {
@@ -252,14 +263,28 @@ export async function buildApp(input: BuildInput): Promise<FastifyInstance> {
     freeUsage.record(kind);
   });
 
+  app.addHook("onSend", async (request, _reply, payload) => {
+    if (typeof payload === "string") request.capturedPayload = payload;
+    else if (Buffer.isBuffer(payload)) request.capturedPayload = payload.toString("utf8");
+    else if (payload && typeof payload === "object") request.capturedPayload = JSON.stringify(payload);
+    return payload;
+  });
+
   app.addHook("onResponse", async (request, reply) => {
     const classified = classifyTraffic(request.headers, request.url, config.internalClients);
+    const audience = audienceOf(request.headers, config.internalClients, classified.trafficClass);
+    await noteFunnel(request, `audience:${audience}`);
+    await noteFunnel(request, `referral:${referralCategory(headerString(request.headers.referer) ?? null)}`);
     if (classified.trafficClass === "ai_crawler" || classified.trafficClass === "search_crawler") {
       await noteFunnel(request, "ai_crawler_visits");
     }
-    if (discoveryHit(request.method, request.url, request.body)) {
+    const page = discoveryPage(request.method, request.url, request.body);
+    if (page) {
       await noteFunnel(request, "tool_discovery");
       await noteFunnel(request, "independent_discovery");
+      await noteFunnel(request, `disc_page:${page}`);
+      await noteFunnel(request, `disc_bot:${classified.uaToken}`);
+      await noteFunnel(request, "stage:discovery");
     }
     if ((request.url.split("?")[0] ?? request.url) === "/pricing.json") await noteFunnel(request, "pricing_requests");
     const execution = freeExecution(request.method, request.url, request.body);
@@ -268,11 +293,18 @@ export async function buildApp(input: BuildInput): Promise<FastifyInstance> {
     if (execution?.kind === "simulator") await noteFunnel(request, "free_simulator");
     if (execution?.kind === "mcp") await noteFunnel(request, `mcp:${execution.tool ?? "unknown"}`);
     const selected = toolSelection(request.method, request.url, request.body);
+    const path = request.url.split("?")[0] ?? request.url;
+    const paidSelection = selected?.kind === "verify" || selected?.kind === "diagnostics" || selected?.kind === "live_test" || selected?.kind === "regression";
     if (selected) {
       const metric = selected.kind === "mcp" ? `tool_sel:mcp:${selected.tool ?? "unknown"}` : `tool_sel:${selected.kind}`;
       await noteFunnel(request, metric);
-      if (reply.statusCode >= 200 && reply.statusCode < 300) {
+      await noteFunnel(request, paidSelection ? "stage:tool_paid" : "stage:tool_free");
+      await noteFunnel(request, `endpoint:${request.method} ${path === "/mcp" ? `/mcp:${selected.kind === "mcp" ? selected.tool ?? "unknown" : "mcp"}` : path}`);
+      const mcpFailed = path === "/mcp" && mcpToolFailed(request.capturedPayload);
+      const technical = reply.statusCode >= 200 && reply.statusCode < 300 && !mcpFailed;
+      if (technical) {
         await noteFunnel(request, "successful_executions");
+        await noteFunnel(request, "stage:technical_success");
         const clientKey = anonymousClientKey(request.headers);
         if (clientKey) {
           const bucket = requestBucket(request.headers, config.internalClients);
@@ -286,10 +318,20 @@ export async function buildApp(input: BuildInput): Promise<FastifyInstance> {
           }
         }
       }
+      const outcome = taskOutcome(path, reply.statusCode, request.capturedPayload, mcpFailed);
+      await noteFunnel(request, `outcome:${outcome}`);
+      if (outcome === "problem_identified" || outcome === "conclusion") {
+        await noteFunnel(request, "stage:task_completed");
+      }
     }
-    if (reply.statusCode === 402) await noteFunnel(request, "payment_challenges");
-    const path = request.url.split("?")[0] ?? request.url;
+    if (reply.statusCode === 402) {
+      await noteFunnel(request, "payment_challenges");
+      await noteFunnel(request, "stage:payment_challenge");
+    }
     const paidPath = path === "/v1/verify" || path === "/v1/diagnostics" || path === "/v1/live-test" || path === "/v1/regression";
+    if (paidPath && (request.headers.authorization || request.headers["payment-signature"])) {
+      await noteFunnel(request, "stage:payment_proof");
+    }
     if (paidPath && reply.statusCode === 200 && config.x402.enabled && request.headers["payment-signature"]) {
       // Testnet USDC settlements are test activity, not commercial revenue.
       await noteFunnel(request, "payment_usdc", Math.round(config.x402.verifyPriceUsd * 1_000_000), "test");
@@ -303,6 +345,9 @@ export async function buildApp(input: BuildInput): Promise<FastifyInstance> {
               ? config.prices.regressionSats * 1000
               : config.prices.advancedSats * 1000;
       await noteFunnel(request, "payment_lightning", msat, "test");
+    }
+    if (paidPath && reply.statusCode === 200 && real && (request.headers.authorization || request.headers["payment-signature"])) {
+      await noteFunnel(request, "stage:settled_external");
     }
   });
 
@@ -752,13 +797,31 @@ export async function buildApp(input: BuildInput): Promise<FastifyInstance> {
       if (row.bucket !== "commercial" && row.bucket !== "internal" && row.bucket !== "test") return [];
       return [{ ...row, bucket: row.bucket } satisfies PayerDayRow];
     });
-    return funnel.snapshot({
+    const snapshot = funnel.snapshot({
       persistedDaily: input.store.trafficPersisted(),
       callCostUsd: config.funnelCallCostUsd,
       facilitatorFeeBps: config.funnelFacilitatorFeeBps,
       daily,
       payerDays,
     });
+    const discoveryDaily = (await input.store.listTrafficDays())
+      .filter((row) => row.pathGroup === "discovery")
+      .map((row) => ({
+        day: row.day,
+        class: row.trafficClass,
+        bot: row.uaToken,
+        path_group: row.pathGroup,
+        count: row.count,
+      }));
+    return {
+      ...snapshot,
+      discovery_daily: discoveryDaily,
+      net_revenue: {
+        available: false,
+        value: null,
+        reason: "Net revenue is unavailable because call costs and facilitator fees are not known. It is not estimated.",
+      },
+    };
   }
 
   app.get("/v1/monitoring", async () => ({

@@ -38,6 +38,22 @@ export type FunnelCounts = {
   repeat_paying_clients: number;
   repeat_executions: number;
   net_profit_per_execution: number | null;
+  stages: {
+    discovery: number;
+    tool_free: number;
+    tool_paid: number;
+    technical_success: number;
+    task_completed: number;
+    payment_challenge: number;
+    payment_proof: number;
+    settled_external: number;
+  };
+  by_audience: Record<string, number>;
+  by_outcome: Record<string, number>;
+  by_referral: Record<string, number>;
+  discovery_pages: Record<string, number>;
+  discovery_bots: Record<string, number>;
+  endpoints: Record<string, number>;
 };
 
 export type FunnelDayRow = {
@@ -50,12 +66,19 @@ export type FunnelDayRow = {
 
 export type PayerDayRow = { day: string; payerId: string; bucket: FunnelBucket };
 
+export const DEFINITIONS_APPLY_FROM = "2026-12-30";
+
 const DISCOVERY_PATHS = new Set([
   "/llms.txt",
   "/skill.md",
   "/openapi.json",
   "/robots.txt",
   "/mcp/server-card",
+  "/api/v1/discover",
+  "/pricing.json",
+  "/.well-known/mcp.json",
+  "/.well-known/mcp/server-card.json",
+  "/.well-known/jwks.json",
 ]);
 
 const EXEC_PREFIX = "exec:";
@@ -98,12 +121,28 @@ export function emptyCounts(): FunnelCounts {
     repeat_paying_clients: 0,
     repeat_executions: 0,
     net_profit_per_execution: null,
+    stages: {
+      discovery: 0,
+      tool_free: 0,
+      tool_paid: 0,
+      technical_success: 0,
+      task_completed: 0,
+      payment_challenge: 0,
+      payment_proof: 0,
+      settled_external: 0,
+    },
+    by_audience: {},
+    by_outcome: {},
+    by_referral: {},
+    discovery_pages: {},
+    discovery_bots: {},
+    endpoints: {},
   };
 }
 
 export function discoveryHit(method: string, url: string, body: unknown): boolean {
   const path = url.split("?")[0] ?? url;
-  if (method === "GET" && (DISCOVERY_PATHS.has(path) || path.startsWith("/.well-known/"))) return true;
+  if (method === "GET" && DISCOVERY_PATHS.has(path)) return true;
   if (path !== "/mcp" || !body || typeof body !== "object") return false;
   const rpcMethod = (body as { method?: unknown }).method;
   return rpcMethod === "initialize" || rpcMethod === "tools/list";
@@ -113,7 +152,7 @@ export function freeExecution(method: string, url: string, body: unknown): { kin
   const path = url.split("?")[0] ?? url;
   if (method === "POST" && path === "/v1/vet") return { kind: "vet" };
   if (method === "POST" && path === "/v1/drift") return { kind: "drift" };
-  if (path.startsWith("/v1/lab/")) return { kind: "simulator" };
+  if (method === "POST" && path === "/v1/lab/runs") return { kind: "simulator" };
   if (path === "/mcp" && body && typeof body === "object" && (body as { method?: unknown }).method === "tools/call") {
     const params = (body as { params?: { name?: unknown } }).params;
     const tool = typeof params?.name === "string" ? params.name : "unknown";
@@ -154,6 +193,92 @@ export function anonymousClientKey(headers: Record<string, string | string[] | u
 
 export function executionClientId(clientKey: string): string {
   return `${EXEC_PREFIX}${clientKey}`;
+}
+
+export type Audience = "external" | "directory_checker" | "monitoring" | "internal" | "test" | "unknown";
+
+export function audienceOf(
+  headers: Record<string, string | string[] | undefined>,
+  allowlist: readonly string[],
+  trafficClass: string,
+): Audience {
+  if (isInternalFreeUsage(headers, allowlist) || trafficClass === "internal") return "internal";
+  const marker = headerValue(headers["x-tavern-test"]);
+  if (marker && ["1", "true", "yes", "on"].includes(marker.toLowerCase())) return "test";
+  if (trafficClass === "directory_checker") return "directory_checker";
+  const userAgent = (headerValue(headers["user-agent"]) ?? "").toLowerCase();
+  if (!userAgent) return "unknown";
+  if (/(monitor|prober|uptime|healthcheck|mcpbeat|sentinel)/.test(userAgent)) return "monitoring";
+  return "external";
+}
+
+export function referralCategory(referer: string | null): "none" | "search" | "other" {
+  if (!referer) return "none";
+  const lower = referer.toLowerCase();
+  if (/(google\.|bing\.|duckduckgo\.|search\.)/.test(lower)) return "search";
+  return "other";
+}
+
+export function discoveryPage(method: string, url: string, body: unknown): string | null {
+  if (!discoveryHit(method, url, body)) return null;
+  const path = url.split("?")[0] ?? url;
+  if (path === "/mcp") {
+    const rpcMethod = body && typeof body === "object" ? (body as { method?: unknown }).method : null;
+    return typeof rpcMethod === "string" ? `mcp:${rpcMethod}` : "mcp";
+  }
+  return path;
+}
+
+export function mcpToolFailed(payload: string | undefined): boolean {
+  if (!payload) return false;
+  return /"isError"\s*:\s*true/.test(payload);
+}
+
+export type TaskOutcome = "problem_identified" | "conclusion" | "invalid_input" | "tool_error" | "inconclusive" | "not_a_task";
+
+export function taskOutcome(path: string, status: number, payload: string | undefined, mcpFailed: boolean): TaskOutcome {
+  if (status === 400) return "invalid_input";
+  if (mcpFailed || status >= 500) return "tool_error";
+  if (status < 200 || status >= 300) return "not_a_task";
+  const body = parsePayload(payload);
+  if (!body) return path.startsWith("/v1/") || path === "/mcp" ? "conclusion" : "not_a_task";
+  const issues = Array.isArray(body.issues) ? body.issues.map(String) : [];
+  if (issues.includes("endpoint_unreachable") || body.well_formed === undefined && path === "/v1/scan" && body.http_status == null) {
+    return "inconclusive";
+  }
+  const problematic =
+    body.well_formed === false ||
+    body.drift_detected === true ||
+    issues.length > 0 ||
+    (Array.isArray(body.risks) && body.risks.length > 0);
+  if (problematic) return "problem_identified";
+  if (path === "/v1/vet" || path === "/v1/scan" || path === "/v1/drift" || path === "/mcp") return "conclusion";
+  return "not_a_task";
+}
+
+function parsePayload(payload: string | undefined): Record<string, unknown> | null {
+  if (!payload) return null;
+  const text = payload.includes("data:") ? (payload.split("data:").at(-1) ?? payload) : payload;
+  try {
+    const parsed = JSON.parse(text) as unknown;
+    if (!parsed || typeof parsed !== "object") return null;
+    const record = parsed as Record<string, unknown>;
+    if (record.result && typeof record.result === "object") {
+      const content = (record.result as { content?: Array<{ text?: string }> }).content;
+      const inner = content?.[0]?.text;
+      if (typeof inner === "string") {
+        try {
+          const report = JSON.parse(inner) as unknown;
+          if (report && typeof report === "object") return report as Record<string, unknown>;
+        } catch {
+          return record;
+        }
+      }
+    }
+    return record;
+  } catch {
+    return null;
+  }
 }
 
 export class FunnelCounter {
@@ -225,6 +350,14 @@ export class FunnelCounter {
         .sort(([left], [right]) => left.localeCompare(right))
         .map(([day, counts]) => ({ day, ...counts })),
       note: "Commercial counts exclude internal and test traffic. Client identifiers are hashes of user-agent and a caller token. No IP addresses are stored.",
+      definitions_apply_from: DEFINITIONS_APPLY_FROM,
+      definitions_note:
+        "Counts recorded before definitions_apply_from keep the definitions in force when they were stored. New discovery, simulator, success, and task-completion rules apply from that date. Historical rows are not rewritten.",
+      repeat_executions_confirmed: false,
+      repeat_executions_note:
+        "repeat_executions is unconfirmed. It keys a hash of user-agent plus an optional caller token, which cannot prove a real repeat customer.",
+      referral_note:
+        "Referral is a coarse category only: none, search, or other. Full referrer URLs are not stored.",
     };
   }
 
@@ -254,6 +387,8 @@ export class FunnelCounter {
 }
 
 function profit(counts: FunnelCounts, callCostUsd: number, facilitatorFeeBps: number): number | null {
+  // Costs default to 0, which means unknown rather than free. Never estimate.
+  if (callCostUsd <= 0 && facilitatorFeeBps <= 0) return null;
   const revenue = Number(counts.successful_payments.usdc);
   if (revenue <= 0 || counts.successful_payments.count <= 0) return null;
   const fee = revenue * (facilitatorFeeBps / 10_000);
@@ -281,7 +416,24 @@ function applyMetric(target: FunnelCounts, metric: string, count: number, amount
   } else if (metric === "payment_lightning") {
     target.successful_payments.count += count;
     target.successful_payments.lightning_msat += amount;
-  }
+  } else if (metric === "stage:discovery") target.stages.discovery += count;
+  else if (metric === "stage:tool_free") target.stages.tool_free += count;
+  else if (metric === "stage:tool_paid") target.stages.tool_paid += count;
+  else if (metric === "stage:technical_success") target.stages.technical_success += count;
+  else if (metric === "stage:task_completed") target.stages.task_completed += count;
+  else if (metric === "stage:payment_challenge") target.stages.payment_challenge += count;
+  else if (metric === "stage:payment_proof") target.stages.payment_proof += count;
+  else if (metric === "stage:settled_external") target.stages.settled_external += count;
+  else if (metric.startsWith("audience:")) bump(target.by_audience, metric.slice(9), count);
+  else if (metric.startsWith("outcome:")) bump(target.by_outcome, metric.slice(8), count);
+  else if (metric.startsWith("referral:")) bump(target.by_referral, metric.slice(9), count);
+  else if (metric.startsWith("disc_page:")) bump(target.discovery_pages, metric.slice(10), count);
+  else if (metric.startsWith("disc_bot:")) bump(target.discovery_bots, metric.slice(9), count);
+  else if (metric.startsWith("endpoint:")) bump(target.endpoints, metric.slice(9), count);
+}
+
+function bump(target: Record<string, number>, key: string, count: number): void {
+  target[key] = (target[key] ?? 0) + count;
 }
 
 function applyToolSelection(target: ToolSelectionCounts, name: string, count: number): void {
@@ -314,6 +466,13 @@ function cloneCounts(counts: FunnelCounts): FunnelCounts {
     free_executions: { ...counts.free_executions, mcp: { ...counts.free_executions.mcp } },
     tool_selection: { ...counts.tool_selection, mcp: { ...counts.tool_selection.mcp } },
     successful_payments: { ...counts.successful_payments },
+    stages: { ...counts.stages },
+    by_audience: { ...counts.by_audience },
+    by_outcome: { ...counts.by_outcome },
+    by_referral: { ...counts.by_referral },
+    discovery_pages: { ...counts.discovery_pages },
+    discovery_bots: { ...counts.discovery_bots },
+    endpoints: { ...counts.endpoints },
   };
 }
 
