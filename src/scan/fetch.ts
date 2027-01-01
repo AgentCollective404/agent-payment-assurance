@@ -2,6 +2,7 @@ import { lookup } from "node:dns/promises";
 import tls from "node:tls";
 import { Agent, request } from "undici";
 import { SsrfError } from "../http/errors.js";
+import { isPolicyBlock, toCheckFailed } from "./failure.js";
 import { assertPublicHttpUrl, classifyIp } from "./ssrf.js";
 
 export type TlsInfo = {
@@ -128,6 +129,16 @@ export function createSafeFetcher(options: { timeoutMs: number; maxBytes: number
   });
 
   return async (rawUrl: string, probe?: ProbeRequest): Promise<FetchedChallenge> => {
+    try {
+      return await fetchChallenge(rawUrl, probe);
+    } catch (error) {
+      if (isPolicyBlock(error)) throw error;
+      if (error instanceof SsrfError && error.code !== "dns_failed" && error.code !== "dns_empty") throw error;
+      throw toCheckFailed(error);
+    }
+  };
+
+  async function fetchChallenge(rawUrl: string, probe?: ProbeRequest): Promise<FetchedChallenge> {
     const started = Date.now();
     const prepared = normalizeProbe(probe);
     let current = assertPublicHttpUrl(rawUrl).toString();
@@ -188,7 +199,7 @@ export function createSafeFetcher(options: { timeoutMs: number; maxBytes: number
       };
     }
     throw new SsrfError("redirect_limit", "The URL redirected too many times.");
-  };
+  }
 }
 
 async function readLimited(

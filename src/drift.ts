@@ -1,9 +1,9 @@
 import { decodeInvoice } from "./protocol/bolt11.js";
 import { parseL402Header, wwwAuthenticateHeader, type HeaderMap } from "./protocol/parse.js";
 import type { ChallengeFetcher, FetchedChallenge, ProbeRequest } from "./scan/fetch.js";
+import { classifyFetchFailure, isPolicyBlock, type CheckFailureReason } from "./scan/failure.js";
 import { assertPublicHttpUrl } from "./scan/ssrf.js";
-import { SsrfError } from "./http/errors.js";
-import { inspectFetch } from "./scan/inspect.js";
+import { couldNotCheckScan, inspectFetch } from "./scan/inspect.js";
 
 export type DriftInput = {
   url: string;
@@ -55,6 +55,8 @@ export type DriftReport = {
   payment_determination: "payment_requested" | "no_payment_requested" | "could_not_determine";
   payment_determination_reason: string;
   suggested_method: "POST" | null;
+  check_status: "checked" | "could_not_check";
+  failure_reason: CheckFailureReason | null;
 };
 
 type Offer = { amount: string | null; network: string | null; asset: string | null };
@@ -75,8 +77,14 @@ export async function catalogDrift(fetcher: ChallengeFetcher, input: DriftInput,
   assertPublicHttpUrl(input.url);
   if (input.catalog_url) assertPublicHttpUrl(input.catalog_url);
 
-  const liveFetch = await fetchOrNull(fetcher, input.url, { method: input.method, json: input.json });
-  const scan = liveFetch ? inspectFetch(liveFetch, now.toISOString()) : null;
+  const liveOutcome = await fetchOrNull(fetcher, input.url, { method: input.method, json: input.json });
+  const liveFetch = liveOutcome.fetched;
+  const liveFailure = liveOutcome.failure;
+  const scan = liveFetch
+    ? inspectFetch(liveFetch, now.toISOString())
+    : liveFailure
+      ? couldNotCheckScan(input.url, input.method ?? "GET", liveFailure, now.toISOString())
+      : null;
   const offers = liveFetch ? liveOffers(liveFetch) : [];
   const protocols = liveFetch ? liveProtocols(liveFetch) : [];
   const declared = await resolveDeclared(fetcher, input, liveFetch);
@@ -119,6 +127,8 @@ export async function catalogDrift(fetcher: ChallengeFetcher, input: DriftInput,
       scan?.payment_determination_reason ??
       `${input.method ?? "GET"} did not return a response, so this check could not determine whether the endpoint requests payment.`,
     suggested_method: scan?.suggested_method ?? ((input.method ?? "GET") === "POST" ? null : "POST"),
+    check_status: liveFailure ? "could_not_check" : "checked",
+    failure_reason: liveFailure,
   };
 }
 
@@ -162,7 +172,8 @@ async function resolveDeclared(
   }
 
   const source = input.catalog_url ? "catalog_url" : "well_known_x402";
-  const fetched = await fetchOrNull(fetcher, catalogUrl);
+  const catalogOutcome = await fetchOrNull(fetcher, catalogUrl);
+  const fetched = catalogOutcome.fetched;
   const parsed = fetched && fetched.status >= 200 && fetched.status < 300 ? parseJson(fetched.body) : null;
   const matched = parsed ? findDeclaredEntry(parsed, liveFetch?.finalUrl ?? input.url) : null;
   const fromCatalog = matched ? termsFromEntry(matched) : { amount: null, network: null, asset: null };
@@ -404,13 +415,17 @@ function summarize(
   return mismatches[0]?.message ?? "The live response could not be matched to the declared terms.";
 }
 
-async function fetchOrNull(fetcher: ChallengeFetcher, url: string, probe?: ProbeRequest): Promise<FetchedChallenge | null> {
+async function fetchOrNull(
+  fetcher: ChallengeFetcher,
+  url: string,
+  probe?: ProbeRequest,
+): Promise<{ fetched: FetchedChallenge | null; failure: CheckFailureReason | null }> {
   try {
     const fetched = await fetcher(url, probe);
-    return { ...fetched, method: fetched.method ?? probe?.method ?? "GET" };
+    return { fetched: { ...fetched, method: fetched.method ?? probe?.method ?? "GET" }, failure: null };
   } catch (error) {
-    if (error instanceof SsrfError) throw error;
-    return null;
+    if (isPolicyBlock(error)) throw error;
+    return { fetched: null, failure: classifyFetchFailure(error) };
   }
 }
 

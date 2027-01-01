@@ -25,6 +25,7 @@ The default process does not move bitcoin. `GET /status` then reports `real_paym
 - Endpoint scans are real HTTP GETs of a URL the caller submits. The lab does not pay the URL it scans.
 - Readiness reports describe one observed run. They are not certifications, and they do not say a merchant is trustworthy.
 - There is no seeded traffic and no sample customers. `GET /v1/experiments` includes process-local `free_usage` counts for the homepage, free preflight, failure simulator, and MCP. Those counts store no visitor identity, exclude internal clients, and are separate from paid settlement totals.
+- `GET /v1/experiments` also includes process-local `failures` counts by category (`dns_failed`, `timeout`, `tls_error`, `unreachable`). Those counts store no URLs, IP addresses, or payloads, and they omit `x-tavern-internal` and `x-tavern-test` traffic.
 
 ## Real payments (owner's NWC wallet)
 

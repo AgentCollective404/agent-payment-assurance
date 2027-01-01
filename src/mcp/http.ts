@@ -11,6 +11,7 @@ import type { AppConfig } from "../config.js";
 import { createLabRun, finishLabRun, type LabServices } from "../lab/engine.js";
 import type { ChallengeFetcher } from "../scan/fetch.js";
 import { SsrfError } from "../http/errors.js";
+import { PUBLIC_URL_EXAMPLE, PUBLIC_URL_HINT } from "../scan/failure.js";
 
 type Session = { transport: StreamableHTTPServerTransport; server: McpServer };
 
@@ -44,13 +45,13 @@ export function createMcpHandler(
       {
         title: "Scan endpoint",
         description:
-          "Use before paying an HTTP 402, x402 (USDC), or L402 (Lightning/Bitcoin) API endpoint. Fetches the URL once without paying, validates TLS and payment challenge formatting, and returns detected protocols (x402, l402), http_status, tls validity, well_formed boolean, and structured issues and risks. Does not pay and does not certify operator trustworthiness.",
+          `Use before paying an HTTP 402, x402 (USDC), or L402 (Lightning/Bitcoin) API endpoint. Example input: { "url": "${PUBLIC_URL_EXAMPLE}" }. Fetches the URL once without paying, validates TLS and payment challenge formatting, and returns detected protocols (x402, l402), http_status, tls validity, well_formed boolean, and structured issues and risks. If the site cannot be reached, the result is check_status could_not_check with a failure_reason of dns_failed, timeout, tls_error, or unreachable. Does not pay and does not certify operator trustworthiness.`,
         inputSchema: {
           url: z
             .string()
             .min(8)
             .max(2048)
-            .describe("Full http(s) URL of an x402 or L402 HTTP 402 endpoint to check for a well-formed payment challenge."),
+            .describe(`Full https URL of an x402 or L402 HTTP 402 endpoint, for example ${PUBLIC_URL_EXAMPLE}.`),
           method: z.enum(["GET", "HEAD", "POST"]).optional().describe("HTTP method to test. Default GET. POST is sent only when the caller asks for it."),
           json: z.unknown().optional().describe("Optional JSON body for POST, at most 4096 bytes. Credentials are rejected."),
         },
@@ -61,7 +62,7 @@ export function createMcpHandler(
           const report = await quickScan(runtime.fetcher, url, runtime.services.now(), { method, json });
           return { content: [{ type: "text", text: JSON.stringify(report) }] };
         } catch (error) {
-          const message = error instanceof SsrfError ? error.message : "The scan could not be completed.";
+          const message = error instanceof SsrfError ? error.message : `The scan could not be completed. ${PUBLIC_URL_HINT}`;
           return { isError: true, content: [{ type: "text", text: message }] };
         }
       },
@@ -132,13 +133,13 @@ export function createMcpHandler(
       {
         title: "Check catalog drift",
         description:
-          "Use before paying, or when auditing a catalog, to verify whether a live HTTP 402, x402, or L402 endpoint's price, network, or asset matches its declared /.well-known/x402 manifest, a third-party directory listing, or an expected price. Fetches the live URL without paying and returns drift_detected, declared, live, and mismatches[]. Does not move real funds and is not a certification.",
+          `Use before paying, or when auditing a catalog, to verify whether a live HTTP 402, x402, or L402 endpoint's price, network, or asset matches its declared /.well-known/x402 manifest, a third-party directory listing, or an expected price. Example input: { "url": "${PUBLIC_URL_EXAMPLE}", "expected_amount": "10000" }. Fetches the live URL without paying and returns drift_detected, declared, live, and mismatches[]. If the live site cannot be reached, the result is check_status could_not_check with a machine-readable failure_reason. Does not move real funds and is not a certification.`,
         inputSchema: {
           url: z
             .string()
             .min(8)
             .max(2048)
-            .describe("Full http(s) URL of the live HTTP 402, x402, or L402 endpoint to compare with a declared price."),
+            .describe(`Full https URL of the live HTTP 402, x402, or L402 endpoint, for example ${PUBLIC_URL_EXAMPLE}.`),
           expected_amount: z
             .union([z.string().max(128), z.number()])
             .optional()
@@ -158,7 +159,7 @@ export function createMcpHandler(
             .min(8)
             .max(2048)
             .optional()
-            .describe("Optional http(s) URL of a declared catalog, such as a /.well-known/x402 manifest or directory export."),
+            .describe(`Optional https URL of a declared catalog, such as ${PUBLIC_URL_EXAMPLE.replace("/paid", "/.well-known/x402")} or a directory export.`),
           method: z.enum(["GET", "HEAD", "POST"]).optional().describe("HTTP method for the live endpoint. Default GET. POST is sent only when the caller asks for it."),
           json: z.unknown().optional().describe("Optional JSON body for POST, at most 4096 bytes. Credentials are rejected."),
         },
@@ -173,7 +174,7 @@ export function createMcpHandler(
           );
           return { content: [{ type: "text", text: JSON.stringify(report) }] };
         } catch (error) {
-          const message = error instanceof SsrfError ? error.message : "The drift check could not be completed.";
+          const message = error instanceof SsrfError ? error.message : `The drift check could not be completed. ${PUBLIC_URL_HINT}`;
           return { isError: true, content: [{ type: "text", text: message }] };
         }
       },

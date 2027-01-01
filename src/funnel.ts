@@ -242,8 +242,15 @@ export function taskOutcome(path: string, status: number, payload: string | unde
   if (status < 200 || status >= 300) return "not_a_task";
   const body = parsePayload(payload);
   if (!body) return path.startsWith("/v1/") || path === "/mcp" ? "conclusion" : "not_a_task";
-  const issues = Array.isArray(body.issues) ? body.issues.map(String) : [];
-  if (issues.includes("endpoint_unreachable") || body.well_formed === undefined && path === "/v1/scan" && body.http_status == null) {
+  const issues = Array.isArray(body.issues) ? body.issues.map(issueCode) : [];
+  if (
+    body.check_status === "could_not_check" ||
+    typeof body.failure_reason === "string" ||
+    body.http_status === 0 ||
+    issues.includes("endpoint_unreachable") ||
+    issues.includes("could_not_check") ||
+    (body.well_formed === undefined && path === "/v1/scan" && body.http_status == null)
+  ) {
     return "inconclusive";
   }
   const problematic =
@@ -254,6 +261,27 @@ export function taskOutcome(path: string, status: number, payload: string | unde
   if (problematic) return "problem_identified";
   if (path === "/v1/vet" || path === "/v1/scan" || path === "/v1/drift" || path === "/mcp") return "conclusion";
   return "not_a_task";
+}
+
+export function scanFailureReason(payload: string | undefined): "dns_failed" | "timeout" | "tls_error" | "unreachable" | null {
+  const body = parsePayload(payload);
+  if (!body) return null;
+  const reason = body.failure_reason;
+  if (reason === "dns_failed" || reason === "timeout" || reason === "tls_error" || reason === "unreachable") return reason;
+  if (body.check_status === "could_not_check" || body.http_status === 0) return "unreachable";
+  return null;
+}
+
+export function couldNotCheckResult(payload: string | undefined): boolean {
+  return scanFailureReason(payload) !== null;
+}
+
+function issueCode(issue: unknown): string {
+  if (typeof issue === "string") return issue;
+  if (issue && typeof issue === "object" && "code" in issue && typeof (issue as { code: unknown }).code === "string") {
+    return (issue as { code: string }).code;
+  }
+  return String(issue);
 }
 
 function parsePayload(payload: string | undefined): Record<string, unknown> | null {
