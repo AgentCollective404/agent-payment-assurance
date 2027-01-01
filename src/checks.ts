@@ -1,14 +1,14 @@
 import { decodeInvoice } from "./protocol/bolt11.js";
 import { parseL402Header, parsePaymentRequiredHeader } from "./protocol/parse.js";
 import { signDocument, type SignedDocument } from "./reports/signing.js";
-import type { ChallengeFetcher, FetchedChallenge } from "./scan/fetch.js";
+import type { ChallengeFetcher, FetchedChallenge, ProbeRequest } from "./scan/fetch.js";
 import { inspectFetch, vettingRisks, type ScanReport } from "./scan/inspect.js";
 import { assertPublicHttpUrl } from "./scan/ssrf.js";
 
-export async function quickScan(fetcher: ChallengeFetcher, url: string, now: Date): Promise<ScanReport> {
+export async function quickScan(fetcher: ChallengeFetcher, url: string, now: Date, probe?: ProbeRequest): Promise<ScanReport> {
   assertPublicHttpUrl(url);
-  const fetched = await fetcher(url);
-  return inspectFetch(fetched, now.toISOString());
+  const fetched = await fetcher(url, probe);
+  return inspectFetch({ ...fetched, method: fetched.method ?? probe?.method ?? "GET" }, now.toISOString());
 }
 
 export async function diagnosticsReport(
@@ -45,8 +45,13 @@ export async function diagnosticsReport(
   );
 }
 
-export async function preflightReport(fetcher: ChallengeFetcher, url: string, now: Date): Promise<Record<string, unknown>> {
-  const fetched = await fetchOrExplain(fetcher, url);
+export async function preflightReport(
+  fetcher: ChallengeFetcher,
+  url: string,
+  now: Date,
+  probe?: ProbeRequest,
+): Promise<Record<string, unknown>> {
+  const fetched = await fetchOrExplain(fetcher, url, probe);
   const scan = inspectFetch(fetched, now.toISOString());
   return {
     report_type: "agent-tavern.preflight.v1",
@@ -61,6 +66,10 @@ export async function preflightReport(fetcher: ChallengeFetcher, url: string, no
     protocols: scan.protocols,
     issues: scan.issues,
     risks: vettingRisks(fetched, scan),
+    method: scan.method,
+    payment_determination: scan.payment_determination,
+    payment_determination_reason: scan.payment_determination_reason,
+    suggested_method: scan.suggested_method,
     operator_decides: true,
     disclaimer:
       "Free preflight of one response. It does not say the operator is trustworthy, solvent, or that a payment would be delivered. The operator keeps the payment decision.",
@@ -75,7 +84,8 @@ const REMEDIATION: Record<string, string> = {
   tls_absent: "The final URL did not use HTTPS.",
   tls_certificate_expired: "The certificate dates do not cover the current time.",
   malformed_challenge: "The 402 challenge is missing required fields.",
-  no_payment_challenge: "The response did not include a payment challenge.",
+  no_payment_challenge: "The tested method did not request payment.",
+  could_not_determine: "The tested method did not settle whether payment is requested.",
   endpoint_unreachable: "The URL did not return a response.",
   advertised_price_mismatch: "A stated price and the decoded invoice amount differ.",
 };
@@ -162,9 +172,10 @@ export async function vettingReport(
   );
 }
 
-async function fetchOrExplain(fetcher: ChallengeFetcher, url: string): Promise<FetchedChallenge> {
+async function fetchOrExplain(fetcher: ChallengeFetcher, url: string, probe?: ProbeRequest): Promise<FetchedChallenge> {
   try {
-    return await fetcher(url);
+    const fetched = await fetcher(url, probe);
+    return { ...fetched, method: fetched.method ?? probe?.method ?? "GET" };
   } catch (error) {
     const message = error instanceof Error ? error.message : "The URL could not be fetched.";
     return {
@@ -176,6 +187,7 @@ async function fetchOrExplain(fetcher: ChallengeFetcher, url: string): Promise<F
       truncated: false,
       latencyMs: 0,
       tls: { used: false, certificate_valid: null, valid_to: null, valid_from: null, error: message },
+      method: probe?.method ?? "GET",
     };
   }
 }

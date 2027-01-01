@@ -104,8 +104,14 @@ const runBody = z.object({
   label: z.string().max(80).optional(),
 });
 
+const probeFields = {
+  method: z.enum(["GET", "HEAD", "POST"]).optional(),
+  json: z.unknown().optional(),
+};
+
 const urlBody = z.object({
   url: z.string().min(8).max(2048),
+  ...probeFields,
 });
 
 const driftBody = z.object({
@@ -114,6 +120,8 @@ const driftBody = z.object({
   expected_network: z.string().max(128).optional(),
   expected_asset: z.string().max(256).optional(),
   catalog_url: z.string().min(8).max(2048).optional(),
+  method: z.enum(["GET", "HEAD", "POST"]).optional(),
+  json: z.unknown().optional(),
 });
 
 const payBody = z.object({
@@ -488,7 +496,7 @@ export async function buildApp(input: BuildInput): Promise<FastifyInstance> {
 
   app.post("/v1/scan", limit(config), async (request) => {
     const body = parseBody(urlBody, request.body);
-    return quickScan(fetcher, body.url, now());
+    return quickScan(fetcher, body.url, now(), { method: body.method, json: body.json });
   });
 
   app.post("/v1/drift", limit(config), async (request) => {
@@ -569,7 +577,7 @@ export async function buildApp(input: BuildInput): Promise<FastifyInstance> {
     if (config.prices.preflightSats !== 0) {
       throw new HttpError(500, "Price configuration", "The free preflight price is not zero. Set PRICE_PREFLIGHT_SATS=0.");
     }
-    const report = await preflightReport(fetcher, body.url, now());
+    const report = await preflightReport(fetcher, body.url, now(), { method: body.method, json: body.json });
     await recordUse(request, { experiment: "preflight", amountMsat: 0, simulated: false, requestHash: hashRequestBody(body), paymentHash: null, cached: false });
     return report;
   });
@@ -840,7 +848,7 @@ export async function buildApp(input: BuildInput): Promise<FastifyInstance> {
   app.post("/v1/compatibility", limit(config), async (request) => {
     const body = parseBody(urlBody, request.body);
     assertPublicHttpUrl(body.url);
-    const report = await preflightReport(fetcher, body.url, now());
+    const report = await preflightReport(fetcher, body.url, now(), { method: body.method, json: body.json });
     await recordUse(request, {
       experiment: "merchant_compatibility",
       amountMsat: 0,

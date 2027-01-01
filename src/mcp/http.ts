@@ -51,12 +51,14 @@ export function createMcpHandler(
             .min(8)
             .max(2048)
             .describe("Full http(s) URL of an x402 or L402 HTTP 402 endpoint to check for a well-formed payment challenge."),
+          method: z.enum(["GET", "HEAD", "POST"]).optional().describe("HTTP method to test. Default GET. POST is sent only when the caller asks for it."),
+          json: z.unknown().optional().describe("Optional JSON body for POST, at most 4096 bytes. Credentials are rejected."),
         },
         annotations: { readOnlyHint: true },
       },
-      async ({ url }) => {
+      async ({ url, method, json }) => {
         try {
-          const report = await quickScan(runtime.fetcher, url, runtime.services.now());
+          const report = await quickScan(runtime.fetcher, url, runtime.services.now(), { method, json });
           return { content: [{ type: "text", text: JSON.stringify(report) }] };
         } catch (error) {
           const message = error instanceof SsrfError ? error.message : "The scan could not be completed.";
@@ -157,14 +159,16 @@ export function createMcpHandler(
             .max(2048)
             .optional()
             .describe("Optional http(s) URL of a declared catalog, such as a /.well-known/x402 manifest or directory export."),
+          method: z.enum(["GET", "HEAD", "POST"]).optional().describe("HTTP method for the live endpoint. Default GET. POST is sent only when the caller asks for it."),
+          json: z.unknown().optional().describe("Optional JSON body for POST, at most 4096 bytes. Credentials are rejected."),
         },
         annotations: { readOnlyHint: true },
       },
-      async ({ url, expected_amount, expected_network, expected_asset, catalog_url }) => {
+      async ({ url, expected_amount, expected_network, expected_asset, catalog_url, method, json }) => {
         try {
           const report = await catalogDrift(
             runtime.fetcher,
-            { url, expected_amount, expected_network, expected_asset, catalog_url },
+            { url, expected_amount, expected_network, expected_asset, catalog_url, method, json },
             runtime.services.now(),
           );
           return { content: [{ type: "text", text: JSON.stringify(report) }] };

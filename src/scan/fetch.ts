@@ -21,9 +21,62 @@ export type FetchedChallenge = {
   truncated: boolean;
   latencyMs: number;
   tls: TlsInfo;
+  method?: ProbeMethod;
 };
 
-export type ChallengeFetcher = (url: string) => Promise<FetchedChallenge>;
+export type ProbeMethod = "GET" | "HEAD" | "POST";
+
+export type ProbeRequest = {
+  method?: ProbeMethod;
+  json?: unknown;
+};
+
+export type ChallengeFetcher = (url: string, probe?: ProbeRequest) => Promise<FetchedChallenge>;
+
+export const PROBE_BODY_LIMIT = 4096;
+
+const CREDENTIAL_KEYS = new Set([
+  "authorization",
+  "cookie",
+  "setcookie",
+  "apikey",
+  "api_key",
+  "xapikey",
+  "payment",
+  "payment-signature",
+  "x-payment",
+  "proxy-authorization",
+]);
+
+export function normalizeProbe(probe: ProbeRequest | undefined): { method: ProbeMethod; body: string | null } {
+  const method = probe?.method ?? "GET";
+  if (method !== "GET" && method !== "HEAD" && method !== "POST") {
+    throw new SsrfError("method_blocked", "Only GET, HEAD, and POST can be used for a free check.");
+  }
+  if (probe?.json === undefined) return { method, body: null };
+  if (method !== "POST") {
+    throw new SsrfError("body_not_allowed", "A JSON body is accepted only with POST.");
+  }
+  if (containsCredentialKey(probe.json)) {
+    throw new SsrfError("credentials_blocked", "Caller credentials are not accepted or forwarded.");
+  }
+  const body = JSON.stringify(probe.json);
+  if (Buffer.byteLength(body, "utf8") > PROBE_BODY_LIMIT) {
+    throw new SsrfError("body_too_large", `The JSON body is larger than ${PROBE_BODY_LIMIT} bytes.`);
+  }
+  return { method, body };
+}
+
+function containsCredentialKey(value: unknown, depth = 0): boolean {
+  if (depth > 6 || value === null || typeof value !== "object") return false;
+  if (Array.isArray(value)) return value.some((item) => containsCredentialKey(item, depth + 1));
+  for (const [key, child] of Object.entries(value as Record<string, unknown>)) {
+    const normalized = key.toLowerCase().replace(/[^a-z0-9]/g, "");
+    if (CREDENTIAL_KEYS.has(key.toLowerCase()) || CREDENTIAL_KEYS.has(normalized)) return true;
+    if (containsCredentialKey(child, depth + 1)) return true;
+  }
+  return false;
+}
 
 type LookupOptions = {
   all?: boolean;
@@ -74,23 +127,39 @@ export function createSafeFetcher(options: { timeoutMs: number; maxBytes: number
     bodyTimeout: options.timeoutMs,
   });
 
-  return async (rawUrl: string): Promise<FetchedChallenge> => {
+  return async (rawUrl: string, probe?: ProbeRequest): Promise<FetchedChallenge> => {
     const started = Date.now();
+    const prepared = normalizeProbe(probe);
     let current = assertPublicHttpUrl(rawUrl).toString();
     for (let hop = 0; hop < 4; hop += 1) {
       assertPublicHttpUrl(current);
       const response = await request(current, {
-        method: "GET",
+        method: prepared.method,
         dispatcher,
         signal: AbortSignal.timeout(options.timeoutMs),
         headers: {
           accept: "*/*",
           "user-agent": "agent-payment-assurance-scan/4.0",
+          ...(prepared.body ? { "content-type": "application/json" } : {}),
         },
+        ...(prepared.body ? { body: prepared.body } : {}),
       });
       const location = response.headers.location;
       if ([301, 302, 303, 307, 308].includes(response.statusCode)) {
         await response.body.dump();
+        if (prepared.method === "POST") {
+          return {
+            url: rawUrl,
+            finalUrl: current,
+            status: response.statusCode,
+            headers: { location: Array.isArray(location) ? location.join(", ") : String(location ?? "") },
+            body: "",
+            truncated: false,
+            latencyMs: Date.now() - started,
+            tls: { used: current.startsWith("https:"), certificate_valid: null, valid_to: null, valid_from: null, error: null },
+            method: prepared.method,
+          };
+        }
         const loc = Array.isArray(location) ? location[0] : location;
         if (!loc) throw new SsrfError("redirect_invalid", "Redirect had no Location header.");
         current = new URL(loc, current).toString();
@@ -115,6 +184,7 @@ export function createSafeFetcher(options: { timeoutMs: number; maxBytes: number
         truncated,
         latencyMs: Date.now() - started,
         tls: tlsInfo,
+        method: prepared.method,
       };
     }
     throw new SsrfError("redirect_limit", "The URL redirected too many times.");
