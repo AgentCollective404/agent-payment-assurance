@@ -68,6 +68,37 @@ export type ExperimentRecord = {
   cached: boolean;
 };
 
+export type PaymentPause = {
+  paused: boolean;
+  reason: string | null;
+  trippedAt: string | null;
+  clearedAt: string | null;
+};
+
+export type PendingSettlement = {
+  nonce: string;
+  transaction: string | null;
+  network: string;
+  payloadJson: string;
+  requirementsJson: string;
+  requestHash: string;
+  payer: string | null;
+  createdAt: string;
+  delivered: boolean;
+};
+
+export type SettledPayment = {
+  nonce: string;
+  payer: string | null;
+  day: string;
+  month: string;
+  amountAtomic: string;
+  transaction: string | null;
+  delivered: boolean;
+  bucket: string;
+  createdAt: string;
+};
+
 export interface Store {
   createRun(run: RunRecord): Promise<void>;
   getRun(id: string): Promise<RunRecord | null>;
@@ -90,5 +121,15 @@ export interface Store {
   listFunnelDays(): Promise<Array<{ day: string; bucket: string; metric: string; count: number; amount: number }>>;
   recordPayerDay(row: { day: string; payerId: string; bucket: string }): Promise<void>;
   listPayerDays(): Promise<Array<{ day: string; payerId: string; bucket: string }>>;
+  getPaymentPause(): Promise<PaymentPause>;
+  tripPaymentPause(reason: string, trippedAt: string): Promise<void>;
+  clearPaymentPause(clearedAt: string): Promise<void>;
+  getPendingSettlement(nonce: string): Promise<PendingSettlement | null>;
+  savePendingSettlement(row: PendingSettlement): Promise<void>;
+  markPendingDelivered(nonce: string): Promise<void>;
+  getSettledPayment(nonce: string): Promise<SettledPayment | null>;
+  recordSettledPayment(row: SettledPayment): Promise<"inserted" | "duplicate">;
+  markSettledDelivered(nonce: string): Promise<void>;
+  countSettledPayments(filter: { day?: string; month?: string; payer?: string }): Promise<number>;
   close(): Promise<void>;
 }

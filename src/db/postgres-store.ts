@@ -3,7 +3,18 @@ import { drizzle, type NodePgDatabase } from "drizzle-orm/node-postgres";
 import pg from "pg";
 import * as schema from "./schema.pg.js";
 import { POSTGRES_SCHEMA } from "./sql.js";
-import type { EventRecord, ExperimentRecord, InvoiceQuery, InvoiceRecord, NewInvoice, RunRecord, Store } from "./types.js";
+import type {
+  EventRecord,
+  ExperimentRecord,
+  InvoiceQuery,
+  InvoiceRecord,
+  NewInvoice,
+  PaymentPause,
+  PendingSettlement,
+  RunRecord,
+  SettledPayment,
+  Store,
+} from "./types.js";
 
 type PgDb = NodePgDatabase<typeof schema>;
 
@@ -309,6 +320,158 @@ export async function createPostgresStore(databaseUrl: string): Promise<Store> {
         "SELECT day, payer_id, bucket FROM payer_days",
       );
       return result.rows.map((row) => ({ day: row.day, payerId: row.payer_id, bucket: row.bucket }));
+    },
+
+    async getPaymentPause(): Promise<PaymentPause> {
+      const result = await pool.query<{ paused: number; reason: string | null; tripped_at: string | null; cleared_at: string | null }>(
+        "SELECT paused, reason, tripped_at, cleared_at FROM payment_pause WHERE id = 1",
+      );
+      const row = result.rows[0];
+      if (!row) return { paused: false, reason: null, trippedAt: null, clearedAt: null };
+      return { paused: Number(row.paused) === 1, reason: row.reason, trippedAt: row.tripped_at, clearedAt: row.cleared_at };
+    },
+
+    async tripPaymentPause(reason: string, trippedAt: string): Promise<void> {
+      await pool.query(
+        `INSERT INTO payment_pause (id, paused, reason, tripped_at, cleared_at) VALUES (1, 1, $1, $2, NULL)
+         ON CONFLICT (id) DO UPDATE SET paused = 1, reason = EXCLUDED.reason, tripped_at = EXCLUDED.tripped_at, cleared_at = NULL`,
+        [reason, trippedAt],
+      );
+    },
+
+    async clearPaymentPause(clearedAt: string): Promise<void> {
+      await pool.query(
+        `INSERT INTO payment_pause (id, paused, reason, tripped_at, cleared_at) VALUES (1, 0, NULL, NULL, $1)
+         ON CONFLICT (id) DO UPDATE SET paused = 0, reason = NULL, cleared_at = EXCLUDED.cleared_at`,
+        [clearedAt],
+      );
+    },
+
+    async getPendingSettlement(nonce: string): Promise<PendingSettlement | null> {
+      const result = await pool.query<{
+        nonce: string;
+        transaction_hash: string | null;
+        network: string;
+        payload_json: string;
+        requirements_json: string;
+        request_hash: string;
+        payer: string | null;
+        created_at: string;
+        delivered: number;
+      }>("SELECT * FROM pending_settlements WHERE nonce = $1", [nonce]);
+      const row = result.rows[0];
+      if (!row) return null;
+      return {
+        nonce: row.nonce,
+        transaction: row.transaction_hash,
+        network: row.network,
+        payloadJson: row.payload_json,
+        requirementsJson: row.requirements_json,
+        requestHash: row.request_hash,
+        payer: row.payer,
+        createdAt: row.created_at,
+        delivered: Number(row.delivered) === 1,
+      };
+    },
+
+    async savePendingSettlement(row: PendingSettlement): Promise<void> {
+      await pool.query(
+        `INSERT INTO pending_settlements
+          (nonce, transaction_hash, network, payload_json, requirements_json, request_hash, payer, created_at, delivered)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
+         ON CONFLICT (nonce) DO UPDATE SET
+           transaction_hash = EXCLUDED.transaction_hash,
+           payload_json = EXCLUDED.payload_json,
+           requirements_json = EXCLUDED.requirements_json,
+           delivered = EXCLUDED.delivered`,
+        [
+          row.nonce,
+          row.transaction,
+          row.network,
+          row.payloadJson,
+          row.requirementsJson,
+          row.requestHash,
+          row.payer,
+          row.createdAt,
+          row.delivered ? 1 : 0,
+        ],
+      );
+    },
+
+    async markPendingDelivered(nonce: string): Promise<void> {
+      await pool.query("UPDATE pending_settlements SET delivered = 1 WHERE nonce = $1", [nonce]);
+    },
+
+    async getSettledPayment(nonce: string): Promise<SettledPayment | null> {
+      const result = await pool.query<{
+        nonce: string;
+        payer: string | null;
+        day: string;
+        month: string;
+        amount_atomic: string;
+        transaction_hash: string | null;
+        delivered: number;
+        bucket: string;
+        created_at: string;
+      }>("SELECT * FROM settled_payments WHERE nonce = $1", [nonce]);
+      const row = result.rows[0];
+      if (!row) return null;
+      return {
+        nonce: row.nonce,
+        payer: row.payer,
+        day: row.day,
+        month: row.month,
+        amountAtomic: row.amount_atomic,
+        transaction: row.transaction_hash,
+        delivered: Number(row.delivered) === 1,
+        bucket: row.bucket,
+        createdAt: row.created_at,
+      };
+    },
+
+    async recordSettledPayment(row: SettledPayment): Promise<"inserted" | "duplicate"> {
+      const result = await pool.query(
+        `INSERT INTO settled_payments
+          (nonce, payer, day, month, amount_atomic, transaction_hash, delivered, bucket, created_at)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
+         ON CONFLICT (nonce) DO NOTHING`,
+        [
+          row.nonce,
+          row.payer,
+          row.day,
+          row.month,
+          row.amountAtomic,
+          row.transaction,
+          row.delivered ? 1 : 0,
+          row.bucket,
+          row.createdAt,
+        ],
+      );
+      return result.rowCount === 1 ? "inserted" : "duplicate";
+    },
+
+    async markSettledDelivered(nonce: string): Promise<void> {
+      await pool.query("UPDATE settled_payments SET delivered = 1 WHERE nonce = $1", [nonce]);
+    },
+
+    async countSettledPayments(filter: { day?: string; month?: string; payer?: string }): Promise<number> {
+      const clauses: string[] = [];
+      const values: string[] = [];
+      if (filter.day) {
+        values.push(filter.day);
+        clauses.push(`day = $${values.length}`);
+      }
+      if (filter.month) {
+        values.push(filter.month);
+        clauses.push(`month = $${values.length}`);
+      }
+      if (filter.payer) {
+        values.push(filter.payer);
+        clauses.push(`lower(payer) = lower($${values.length})`);
+      }
+      const where = clauses.length > 0 ? `WHERE ${clauses.join(" AND ")}` : "";
+      const result = await pool.query<{ count: string }>(`SELECT COUNT(*)::text AS count FROM settled_payments ${where}`, values);
+      return Number(result.rows[0]?.count ?? 0);
     },
 
     async close(): Promise<void> {

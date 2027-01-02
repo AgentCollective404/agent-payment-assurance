@@ -24,9 +24,18 @@ try {
     enabled: config.x402.enabled,
     network: config.x402.network,
     payTo: config.x402.payTo,
+    approvedPayTo: config.x402.approvedPayTo,
     realPaymentsEnabled: config.realPaymentsEnabled,
     mainnetApproved: config.x402.mainnetApproved,
+    verifyPriceUsd: config.x402.verifyPriceUsd,
+    priceCeilingUsd: config.x402.priceCeilingUsd,
+    facilitatorUrl: process.env.X402_FACILITATOR_URL ?? null,
+    walletSecret: process.env.CDP_WALLET_SECRET ?? null,
   });
+  if (config.x402.enabled && config.realPaymentsEnabled && config.keySource === "ephemeral") {
+    console.error("Paid mode needs a persistent report signing key. Set REPORT_SIGNING_PRIVATE_KEY_HEX and MACAROON_ROOT_KEY_HEX.");
+    process.exit(1);
+  }
 } catch (error) {
   console.error(error instanceof Error ? error.message : "x402 startup refused.");
   process.exit(1);
