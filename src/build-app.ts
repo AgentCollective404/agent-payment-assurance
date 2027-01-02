@@ -6,6 +6,7 @@ import { catalogDrift } from "./drift.js";
 import { realPaymentsActive, type AppConfig, satsToMsat } from "./config.js";
 import { TtlCache } from "./cache.js";
 import { classifyActor, experimentCatalog, summarizeExperiments } from "./experiments.js";
+import { FailureCounter, isExcludedFailureTraffic } from "./failures.js";
 import { FreeUsageCounter, freeUsageKind, isInternalFreeUsage } from "./free-usage.js";
 import { newId, sha256Hex } from "./ids.js";
 import { publicHttpsBase } from "./public-url.js";
@@ -30,8 +31,10 @@ import {
   discoveryPage,
   executionClientId,
   freeExecution,
+  couldNotCheckResult,
   mcpToolFailed,
   pricingDocument,
+  scanFailureReason,
   referralCategory,
   renderDashboard,
   requestBucket,
@@ -78,6 +81,7 @@ import {
 import { openApiDocument } from "./openapi.js";
 import { publicJwk, publicKeyHex, publicKeyOf, signDocument, signingKid, verifyDocument } from "./reports/signing.js";
 import { createSafeFetcher, type ChallengeFetcher } from "./scan/fetch.js";
+import { PUBLIC_URL_HINT } from "./scan/failure.js";
 import { assertPublicHttpUrl } from "./scan/ssrf.js";
 import { isScenarioId, SCENARIOS } from "./simulator/scenarios.js";
 import { checkSelfReport, WALLET_REQUIREMENTS } from "./wallet/readiness.js";
@@ -109,17 +113,22 @@ const probeFields = {
   json: z.unknown().optional(),
 };
 
+const publicUrl = z
+  .string({ required_error: PUBLIC_URL_HINT, invalid_type_error: PUBLIC_URL_HINT })
+  .min(8, PUBLIC_URL_HINT)
+  .max(2048);
+
 const urlBody = z.object({
-  url: z.string().min(8).max(2048),
+  url: publicUrl,
   ...probeFields,
 });
 
 const driftBody = z.object({
-  url: z.string().min(8).max(2048),
+  url: publicUrl,
   expected_amount: z.union([z.string().max(128), z.number()]).optional(),
   expected_network: z.string().max(128).optional(),
   expected_asset: z.string().max(256).optional(),
-  catalog_url: z.string().min(8).max(2048).optional(),
+  catalog_url: publicUrl.optional(),
   method: z.enum(["GET", "HEAD", "POST"]).optional(),
   json: z.unknown().optional(),
 });
@@ -147,6 +156,7 @@ export async function buildApp(input: BuildInput): Promise<FastifyInstance> {
   const real = realPaymentsActive(config);
   const verifyCache = new TtlCache<Record<string, unknown>>(config.verifyCacheTtlSec * 1000);
   const freeUsage = new FreeUsageCounter();
+  const failures = new FailureCounter();
   const traffic = new TrafficCounter();
   const funnel = new FunnelCounter();
   async function noteFunnel(request: FastifyRequest, metric: string, amount = 0, bucket?: FunnelBucket): Promise<void> {
@@ -222,7 +232,11 @@ export async function buildApp(input: BuildInput): Promise<FastifyInstance> {
   app.setErrorHandler((error, request, reply) => {
     if (error instanceof ZodError) {
       const detail = error.issues.map((issue) => `${issue.path.join(".") || "body"}: ${issue.message}`).join("; ");
-      return reply.code(400).type("application/problem+json").send(problem(400, "Invalid request", detail));
+      const mentionsUrl = error.issues.some((issue) => issue.path.includes("url") || issue.path.includes("catalog_url"));
+      return reply
+        .code(400)
+        .type("application/problem+json")
+        .send(problem(400, "Invalid request", mentionsUrl && !detail.includes("https://") ? `${detail}. ${PUBLIC_URL_HINT}` : detail));
     }
     if (error instanceof HttpError) {
       return reply
@@ -309,7 +323,12 @@ export async function buildApp(input: BuildInput): Promise<FastifyInstance> {
       await noteFunnel(request, paidSelection ? "stage:tool_paid" : "stage:tool_free");
       await noteFunnel(request, `endpoint:${request.method} ${path === "/mcp" ? `/mcp:${selected.kind === "mcp" ? selected.tool ?? "unknown" : "mcp"}` : path}`);
       const mcpFailed = path === "/mcp" && mcpToolFailed(request.capturedPayload);
-      const technical = reply.statusCode >= 200 && reply.statusCode < 300 && !mcpFailed;
+      const incomplete = couldNotCheckResult(request.capturedPayload);
+      const technical = reply.statusCode >= 200 && reply.statusCode < 300 && !mcpFailed && !incomplete;
+      const failureReason = scanFailureReason(request.capturedPayload);
+      if (failureReason && !isExcludedFailureTraffic(request.headers, isInternalFreeUsage(request.headers, config.internalClients))) {
+        failures.record(failureReason);
+      }
       if (technical) {
         await noteFunnel(request, "successful_executions");
         await noteFunnel(request, "stage:technical_success");
@@ -719,6 +738,7 @@ export async function buildApp(input: BuildInput): Promise<FastifyInstance> {
     catalog: experimentCatalog(config),
     totals: summarizeExperiments(await input.store.listExperiments()),
     free_usage: freeUsage.snapshot(),
+    failures: failures.snapshot(),
     traffic: traffic.snapshot(
       input.store.trafficPersisted(),
       (await input.store.listTrafficDays()).flatMap((row) => {
@@ -885,7 +905,8 @@ function parseBody<T>(schema: z.ZodType<T>, body: unknown): T {
   const parsed = schema.safeParse(body);
   if (!parsed.success) {
     const detail = parsed.error.issues.map((issue) => `${issue.path.join(".") || "body"}: ${issue.message}`).join("; ");
-    throw new HttpError(400, "Invalid request", detail);
+    const mentionsUrl = parsed.error.issues.some((issue) => issue.path.includes("url") || issue.path.includes("catalog_url"));
+    throw new HttpError(400, "Invalid request", mentionsUrl && !detail.includes("https://") ? `${detail}. ${PUBLIC_URL_HINT}` : detail);
   }
   return parsed.data;
 }

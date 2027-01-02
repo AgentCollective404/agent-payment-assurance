@@ -8,7 +8,8 @@ import {
   type HeaderMap,
   type ParseIssue,
 } from "../protocol/parse.js";
-import type { FetchedChallenge } from "./fetch.js";
+import type { FetchedChallenge, ProbeMethod } from "./fetch.js";
+import { failureDetail, type CheckFailureReason } from "./failure.js";
 
 export type ScanReport = {
   report_type: "agent-tavern.scan.v1";
@@ -32,6 +33,8 @@ export type ScanReport = {
   payment_determination: "payment_requested" | "no_payment_requested" | "could_not_determine";
   payment_determination_reason: string;
   suggested_method: "POST" | null;
+  check_status: "checked" | "could_not_check";
+  failure_reason: CheckFailureReason | null;
 };
 
 const DISCLAIMER =
@@ -136,6 +139,42 @@ export function inspectFetch(fetched: FetchedChallenge, fetchedAt: string): Scan
     payment_determination: determination.payment_determination,
     payment_determination_reason: determination.payment_determination_reason,
     suggested_method: determination.suggested_method,
+    check_status: "checked",
+    failure_reason: null,
+  };
+}
+
+export function couldNotCheckScan(
+  url: string,
+  method: ProbeMethod,
+  reason: CheckFailureReason,
+  fetchedAt: string,
+): ScanReport {
+  const detail = failureDetail(reason);
+  const determination = `${method} could not check this site (${reason}). ${detail}`;
+  return {
+    report_type: "agent-tavern.scan.v1",
+    url,
+    final_url: url,
+    fetched_at: fetchedAt,
+    http_status: 0,
+    latency_ms: 0,
+    well_formed: false,
+    protocols: [],
+    issues: [
+      { code: "could_not_check", detail },
+      { code: "could_not_determine", detail: determination },
+    ],
+    observations: { l402: null, x402: null, body_truncated: false },
+    paid: false,
+    simulated_payment: false,
+    disclaimer: DISCLAIMER,
+    method,
+    payment_determination: "could_not_determine",
+    payment_determination_reason: determination,
+    suggested_method: null,
+    check_status: "could_not_check",
+    failure_reason: reason,
   };
 }
 

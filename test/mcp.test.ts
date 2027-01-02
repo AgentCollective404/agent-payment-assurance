@@ -53,9 +53,9 @@ describe("MCP", () => {
     expect(scan?.description ?? "").toContain("L402");
     expect(drift?.description ?? "").toContain("drift_detected");
     expect(drift?.annotations?.readOnlyHint).toBe(true);
-    expect(scan?.inputSchema.properties?.url?.description).toBe(
-      "Full http(s) URL of an x402 or L402 HTTP 402 endpoint to check for a well-formed payment challenge.",
-    );
+    expect(scan?.description ?? "").toContain("https://merchant.example/paid");
+    expect(scan?.inputSchema.properties?.url?.description).toContain("https://merchant.example/paid");
+    expect(drift?.description ?? "").toContain("https://merchant.example/paid");
     expect(drift?.inputSchema.properties?.url?.description).toContain("HTTP 402");
     expect(drift?.inputSchema.properties?.expected_amount?.description).toContain("expected price");
     expect(drift?.inputSchema.properties?.expected_network?.description).toContain("network");

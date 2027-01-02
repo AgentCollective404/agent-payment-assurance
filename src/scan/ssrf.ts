@@ -1,5 +1,6 @@
 import { isIP } from "node:net";
 import { SsrfError } from "../http/errors.js";
+import { PUBLIC_URL_HINT } from "./failure.js";
 
 const BLOCKED_HOSTS = new Set([
   "localhost",
@@ -16,16 +17,16 @@ export function assertPublicHttpUrl(raw: string): URL {
   try {
     url = new URL(raw);
   } catch {
-    throw new SsrfError("url_invalid", "The URL could not be parsed.");
+    throw new SsrfError("url_invalid", `The URL could not be parsed. ${PUBLIC_URL_HINT}`);
   }
   if (url.username || url.password) {
     throw new SsrfError("url_credentials", "URLs with userinfo are not scanned.");
   }
   if (url.protocol !== "http:" && url.protocol !== "https:") {
-    throw new SsrfError("url_scheme", "Only http and https URLs can be scanned.");
+    throw new SsrfError("url_scheme", `Only http and https URLs can be scanned. ${PUBLIC_URL_HINT}`);
   }
   const host = url.hostname.toLowerCase().replace(/^\[|\]$/g, "");
-  if (!host) throw new SsrfError("url_host", "The URL has no host.");
+  if (!host) throw new SsrfError("url_host", `The URL has no host. ${PUBLIC_URL_HINT}`);
   if (BLOCKED_HOSTS.has(host) || host.endsWith(".localhost") || host.endsWith(".local")) {
     throw new SsrfError("host_blocked", "That host is blocked.");
   }

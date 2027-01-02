@@ -18,6 +18,8 @@ describe("agent discovery", () => {
     expect(llms.body).toContain("https://agent-payment-assurance.apps.grok.bot/mcp");
     expect(llms.body).toContain("POST /v1/vet");
     expect(llms.body).toContain("POST /v1/drift");
+    expect(llms.body).toContain("https://merchant.example/paid");
+    expect(llms.body).toContain("could_not_check");
 
     const skill = await harness.app.inject({ method: "GET", url: "/skill.md" });
     expect(skill.statusCode).toBe(200);

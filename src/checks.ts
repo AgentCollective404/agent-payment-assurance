@@ -2,13 +2,19 @@ import { decodeInvoice } from "./protocol/bolt11.js";
 import { parseL402Header, parsePaymentRequiredHeader } from "./protocol/parse.js";
 import { signDocument, type SignedDocument } from "./reports/signing.js";
 import type { ChallengeFetcher, FetchedChallenge, ProbeRequest } from "./scan/fetch.js";
-import { inspectFetch, vettingRisks, type ScanReport } from "./scan/inspect.js";
+import { classifyFetchFailure, isPolicyBlock, type CheckFailureReason } from "./scan/failure.js";
+import { couldNotCheckScan, inspectFetch, vettingRisks, type ScanReport } from "./scan/inspect.js";
 import { assertPublicHttpUrl } from "./scan/ssrf.js";
 
 export async function quickScan(fetcher: ChallengeFetcher, url: string, now: Date, probe?: ProbeRequest): Promise<ScanReport> {
   assertPublicHttpUrl(url);
-  const fetched = await fetcher(url, probe);
-  return inspectFetch({ ...fetched, method: fetched.method ?? probe?.method ?? "GET" }, now.toISOString());
+  try {
+    const fetched = await fetcher(url, probe);
+    return inspectFetch({ ...fetched, method: fetched.method ?? probe?.method ?? "GET" }, now.toISOString());
+  } catch (error) {
+    if (isPolicyBlock(error)) throw error;
+    return couldNotCheckScan(url, probe?.method ?? "GET", classifyFetchFailure(error), now.toISOString());
+  }
 }
 
 export async function diagnosticsReport(
@@ -18,8 +24,11 @@ export async function diagnosticsReport(
   privateKey: Uint8Array,
   now: Date,
 ): Promise<SignedDocument> {
-  const fetched = await fetchOrExplain(fetcher, url);
-  const scan = inspectFetch(fetched, now.toISOString());
+  const outcome = await fetchOrExplain(fetcher, url);
+  const fetched = outcome.fetched;
+  const scan = outcome.failure
+    ? couldNotCheckScan(url, "GET", outcome.failure, now.toISOString())
+    : inspectFetch(fetched, now.toISOString());
   const invoices = invoiceDecodes(fetched);
   return signDocument(
     {
@@ -51,7 +60,34 @@ export async function preflightReport(
   now: Date,
   probe?: ProbeRequest,
 ): Promise<Record<string, unknown>> {
-  const fetched = await fetchOrExplain(fetcher, url, probe);
+  const outcome = await fetchOrExplain(fetcher, url, probe);
+  if (outcome.failure) {
+    const scan = couldNotCheckScan(url, probe?.method ?? "GET", outcome.failure, now.toISOString());
+    return {
+      report_type: "agent-tavern.preflight.v1",
+      price_msat: 0,
+      charged: false,
+      url,
+      final_url: url,
+      observed_at: now.toISOString(),
+      http_status: 0,
+      tls: { used: url.startsWith("https:"), certificate_valid: null, valid_to: null, valid_from: null, error: scan.payment_determination_reason },
+      well_formed: false,
+      protocols: [],
+      issues: scan.issues,
+      risks: [{ code: "could_not_check", detail: scan.issues[0]?.detail ?? "The site could not be checked." }],
+      method: scan.method,
+      payment_determination: scan.payment_determination,
+      payment_determination_reason: scan.payment_determination_reason,
+      suggested_method: null,
+      check_status: scan.check_status,
+      failure_reason: scan.failure_reason,
+      operator_decides: true,
+      disclaimer:
+        "Free preflight of one response. It does not say the operator is trustworthy, solvent, or that a payment would be delivered. The operator keeps the payment decision.",
+    };
+  }
+  const fetched = outcome.fetched;
   const scan = inspectFetch(fetched, now.toISOString());
   return {
     report_type: "agent-tavern.preflight.v1",
@@ -70,6 +106,8 @@ export async function preflightReport(
     payment_determination: scan.payment_determination,
     payment_determination_reason: scan.payment_determination_reason,
     suggested_method: scan.suggested_method,
+    check_status: scan.check_status,
+    failure_reason: scan.failure_reason,
     operator_decides: true,
     disclaimer:
       "Free preflight of one response. It does not say the operator is trustworthy, solvent, or that a payment would be delivered. The operator keeps the payment decision.",
@@ -98,9 +136,14 @@ export async function advancedVerificationReport(
   privateKey: Uint8Array,
   now: Date,
 ): Promise<SignedDocument> {
-  const fetched = await fetchOrExplain(fetcher, url);
-  const scan = inspectFetch(fetched, now.toISOString());
-  const risks = vettingRisks(fetched, scan);
+  const outcome = await fetchOrExplain(fetcher, url);
+  const fetched = outcome.fetched;
+  const scan = outcome.failure
+    ? couldNotCheckScan(url, "GET", outcome.failure, now.toISOString())
+    : inspectFetch(fetched, now.toISOString());
+  const risks = outcome.failure
+    ? [{ code: "could_not_check", detail: scan.issues[0]?.detail ?? "The site could not be checked." }]
+    : vettingRisks(fetched, scan);
   const invoices = invoiceDecodes(fetched);
   return signDocument(
     {
@@ -149,8 +192,11 @@ export async function vettingReport(
   privateKey: Uint8Array,
   now: Date,
 ): Promise<SignedDocument> {
-  const fetched = await fetchOrExplain(fetcher, url);
-  const scan = inspectFetch(fetched, now.toISOString());
+  const outcome = await fetchOrExplain(fetcher, url);
+  const fetched = outcome.fetched;
+  const scan = outcome.failure
+    ? couldNotCheckScan(url, "GET", outcome.failure, now.toISOString())
+    : inspectFetch(fetched, now.toISOString());
   return signDocument(
     {
       report_type: "agent-tavern.vetting.v1",
@@ -172,22 +218,30 @@ export async function vettingReport(
   );
 }
 
-async function fetchOrExplain(fetcher: ChallengeFetcher, url: string, probe?: ProbeRequest): Promise<FetchedChallenge> {
+async function fetchOrExplain(
+  fetcher: ChallengeFetcher,
+  url: string,
+  probe?: ProbeRequest,
+): Promise<{ fetched: FetchedChallenge; failure: null } | { fetched: FetchedChallenge; failure: CheckFailureReason }> {
   try {
     const fetched = await fetcher(url, probe);
-    return { ...fetched, method: fetched.method ?? probe?.method ?? "GET" };
+    return { fetched: { ...fetched, method: fetched.method ?? probe?.method ?? "GET" }, failure: null };
   } catch (error) {
-    const message = error instanceof Error ? error.message : "The URL could not be fetched.";
+    if (isPolicyBlock(error)) throw error;
+    const reason = classifyFetchFailure(error);
     return {
-      url,
-      finalUrl: url,
-      status: 0,
-      headers: {},
-      body: "",
-      truncated: false,
-      latencyMs: 0,
-      tls: { used: false, certificate_valid: null, valid_to: null, valid_from: null, error: message },
-      method: probe?.method ?? "GET",
+      failure: reason,
+      fetched: {
+        url,
+        finalUrl: url,
+        status: 0,
+        headers: {},
+        body: "",
+        truncated: false,
+        latencyMs: 0,
+        tls: { used: false, certificate_valid: null, valid_to: null, valid_from: null, error: reason },
+        method: probe?.method ?? "GET",
+      },
     };
   }
 }
