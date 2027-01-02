@@ -46,6 +46,8 @@ const TLS_CODES = new Set([
   "ERR_SSL_WRONG_VERSION_NUMBER",
   "ERR_SSL_TLSV1_ALERT_PROTOCOL_VERSION",
 ]);
+const TLS_NAMES = new Set(["TLSError", "CertificateError"]);
+const TIMEOUT_NAMES = new Set(["TimeoutError", "AbortError"]);
 
 export class CheckFailedError extends Error {
   readonly reason: CheckFailureReason;
@@ -63,10 +65,17 @@ export function isPolicyBlock(error: unknown): boolean {
 
 export function classifyFetchFailure(error: unknown): CheckFailureReason {
   if (error instanceof CheckFailedError) return error.reason;
-  const tokens = errorTokens(error);
-  if (tokens.some((token) => DNS_CODES.has(token) || /dns|ENOTFOUND|EAI_/i.test(token))) return "dns_failed";
-  if (tokens.some((token) => TIMEOUT_CODES.has(token) || /timeout|timed out|aborted/i.test(token))) return "timeout";
-  if (tokens.some((token) => TLS_CODES.has(token) || /tls|ssl|certificate|cert_/i.test(token))) return "tls_error";
+  const identity = errorIdentity(error);
+  if (identity.codes.some((code) => TLS_CODES.has(code)) || identity.names.some((name) => TLS_NAMES.has(name))) {
+    return "tls_error";
+  }
+  if (identity.codes.some((code) => DNS_CODES.has(code))) return "dns_failed";
+  if (
+    identity.codes.some((code) => TIMEOUT_CODES.has(code)) ||
+    identity.names.some((name) => TIMEOUT_NAMES.has(name))
+  ) {
+    return "timeout";
+  }
   return "unreachable";
 }
 
@@ -83,19 +92,21 @@ export function toCheckFailed(error: unknown): CheckFailedError {
   return new CheckFailedError(reason, failureDetail(reason));
 }
 
-function errorTokens(error: unknown, depth = 0): string[] {
-  if (depth > 6 || error == null) return [];
-  if (typeof error === "string") return [error];
-  if (typeof error !== "object") return [String(error)];
-  const record = error as { name?: unknown; message?: unknown; code?: unknown; cause?: unknown; errors?: unknown };
-  const tokens: string[] = [];
-  if (typeof record.name === "string") tokens.push(record.name);
-  if (typeof record.message === "string") tokens.push(record.message);
-  if (typeof record.code === "string") tokens.push(record.code);
-  if (error instanceof SsrfError) tokens.push(error.code);
-  tokens.push(...errorTokens(record.cause, depth + 1));
+function errorIdentity(error: unknown, depth = 0): { codes: string[]; names: string[] } {
+  const codes: string[] = [];
+  const names: string[] = [];
+  collectIdentity(error, depth, codes, names);
+  return { codes, names };
+}
+
+function collectIdentity(error: unknown, depth: number, codes: string[], names: string[]): void {
+  if (depth > 6 || error == null || typeof error !== "object") return;
+  const record = error as { name?: unknown; code?: unknown; cause?: unknown; errors?: unknown };
+  if (typeof record.code === "string") codes.push(record.code);
+  if (typeof record.name === "string") names.push(record.name);
+  if (error instanceof SsrfError) codes.push(error.code);
+  collectIdentity(record.cause, depth + 1, codes, names);
   if (Array.isArray(record.errors)) {
-    for (const nested of record.errors.slice(0, 8)) tokens.push(...errorTokens(nested, depth + 1));
+    for (const nested of record.errors.slice(0, 8)) collectIdentity(nested, depth + 1, codes, names);
   }
-  return tokens;
 }
