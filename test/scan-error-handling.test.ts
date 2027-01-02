@@ -59,6 +59,15 @@ describe("scan failure classification", () => {
     expect(classifyFetchFailure(coded("ECONNREFUSED", "connect ECONNREFUSED"))).toBe("unreachable");
     expect(classifyFetchFailure(new CheckFailedError("tls_error", "The TLS handshake failed."))).toBe("tls_error");
   });
+
+  it("classifies certificate hostname or altname mismatch as tls_error", () => {
+    const mismatch = coded(
+      "ERR_TLS_CERT_ALTNAME_INVALID",
+      "Hostname/IP does not match certificate's altnames: Host: wrong.host.badssl.com. is not in the cert's altnames: DNS:*.badssl.com, DNS:badssl.com",
+    );
+    expect(classifyFetchFailure(mismatch)).toBe("tls_error");
+    expect(classifyFetchFailure(coded("HOSTNAME_MISMATCH", "certificate altname mismatch"))).toBe("tls_error");
+  });
 });
 
 describe("structured could-not-check results", () => {
@@ -66,6 +75,13 @@ describe("structured could-not-check results", () => {
     ["dns_failed", coded("ENOTFOUND", "getaddrinfo ENOTFOUND merchant.example")],
     ["timeout", coded("ETIMEDOUT", "connect ETIMEDOUT")],
     ["tls_error", coded("CERT_HAS_EXPIRED", "certificate has expired")],
+    [
+      "tls_error",
+      coded(
+        "ERR_TLS_CERT_ALTNAME_INVALID",
+        "Hostname/IP does not match certificate's altnames: Host: wrong.host.example. is not in the cert's altnames: DNS:*.example, DNS:example",
+      ),
+    ],
     ["unreachable", coded("ECONNREFUSED", "connect ECONNREFUSED")],
   ] as const)("returns a structured scan result for %s", async (reason, error) => {
     const harness = await appWith(async () => {
