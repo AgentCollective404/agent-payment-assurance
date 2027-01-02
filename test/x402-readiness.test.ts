@@ -52,6 +52,8 @@ function x402Config(overrides: Partial<AppConfig["x402"]> = {}): AppConfig {
       settlementFailureLimit: 3,
       operatorToken: "operator-test-token",
       dailyOutboundLimit: 1000,
+      testDeployment: false,
+      facilitator: "public",
       ...overrides,
     },
   });

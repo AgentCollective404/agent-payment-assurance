@@ -73,7 +73,31 @@ export function openApiDocument(config: AppConfig): Record<string, unknown> {
         }),
       },
       "/v1/verify": {
-        post: paid("advancedVerification", "Advanced verification. One response, signed, with stated evidence limits.", price.advancedSats),
+        post: {
+          ...paid("advancedVerification", "Signed verification of one public URL. The report covers the observed payment request, HTTPS result, detected problems, and evidence limits.", price.advancedSats),
+          description:
+            "Proposed listing correction, not live on production. When x402 is enabled, the price is 0.005 USDC. The current production document still describes this route as an experimental mock Lightning price and does not define the response fields.",
+          "x-tavern-price": { amount_usd: 0.005, currency: "USDC", network: "eip155:84532", experimental: true },
+          responses: {
+            "200": {
+              description: "Paid verification result.",
+              content: {
+                "application/json": {
+                  schema: {
+                    type: "object",
+                    required: ["cached", "charged", "report"],
+                    properties: {
+                      cached: { type: "boolean" },
+                      charged: { type: "boolean" },
+                      report: { $ref: "#/components/schemas/VerificationReport" },
+                    },
+                  },
+                },
+              },
+            },
+            "402": { description: "Payment challenge." },
+          },
+        },
       },
       "/v1/diagnostics": {
         post: paid("diagnostics", "Protocol and compatibility detail for a caller-supplied URL.", price.deepDiagnosticsSats),
@@ -147,6 +171,27 @@ export function openApiDocument(config: AppConfig): Record<string, unknown> {
           required: ["invoice"],
         },
         SignedReport: { type: "object", additionalProperties: true },
+        VerificationReport: {
+          type: "object",
+          required: ["report_type", "url", "http_status", "well_formed", "issues", "disclaimer", "signature"],
+          properties: {
+            report_type: { const: "agent-tavern.verification.v1" },
+            url: { type: "string" },
+            final_url: { type: "string" },
+            observed_at: { type: "string" },
+            http_status: { type: "integer" },
+            tls: { type: "object" },
+            well_formed: { type: "boolean" },
+            protocols: { type: "array", items: { type: "string" } },
+            issues: { type: "array" },
+            risks: { type: "array" },
+            invoices: { type: "array" },
+            evidence_limitations: { type: "array", items: { type: "string" } },
+            disclaimer: { type: "string" },
+            kid: { type: "string" },
+            signature: { type: "object" },
+          },
+        },
         PaymentChallenge: {
           type: "object",
           description: "HTTP 402 body used by lab scenarios and paid routes. Settlement is mock.",

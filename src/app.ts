@@ -31,7 +31,15 @@ try {
     priceCeilingUsd: config.x402.priceCeilingUsd,
     facilitatorUrl: process.env.X402_FACILITATOR_URL ?? null,
     walletSecret: process.env.CDP_WALLET_SECRET ?? null,
+    testDeployment: config.x402.testDeployment,
+    publicBaseUrl: config.publicBaseUrl,
   });
+  if (config.x402.enabled && config.x402.facilitator === "cdp") {
+    if (!process.env.CDP_API_KEY_ID || !process.env.CDP_API_KEY_SECRET) {
+      console.error("CDP facilitator mode needs CDP_API_KEY_ID and CDP_API_KEY_SECRET. Refusing to start.");
+      process.exit(1);
+    }
+  }
   if (config.x402.enabled && config.realPaymentsEnabled && config.keySource === "ephemeral") {
     console.error("Paid mode needs a persistent report signing key. Set REPORT_SIGNING_PRIVATE_KEY_HEX and MACAROON_ROOT_KEY_HEX.");
     process.exit(1);

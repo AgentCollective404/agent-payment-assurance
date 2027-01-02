@@ -54,6 +54,7 @@ export function renderLanding(config: AppConfig): string {
   </header>
   <h1>Check whether an API or tool result can be trusted before your agent acts on it.</h1>
   <p class="tag">Free local-style checks first. Payment preflight, catalog drift, and a failure lab sit under that trust check.</p>
+  ${usd.testDeployment ? "<p><strong>Test deployment.</strong> Base Sepolia only. Test USDC, no real funds, and not the production service.</p>" : ""}
   <p>Agent Assurance helps developers decide whether a caller-supplied API or tool result is safe to use. It inspects HTTP 402 challenges, compares live prices with declared catalogs, and runs a controlled failure lab. ${real ? "The failure simulator still uses lnmock1 test invoices. Priced checks create BOLT11 invoices paid to the owner's receive-only wallet. This server cannot spend." : "No bitcoin moves. Real payments are off."}</p>
   <h2>Trust checks</h2>
   <ul>

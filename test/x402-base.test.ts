@@ -90,6 +90,8 @@ describe("x402 base provider", () => {
         settlementFailureLimit: 3,
         operatorToken: null,
         dailyOutboundLimit: 1000,
+        testDeployment: false,
+        facilitator: "public",
       },
     });
     const store = createMemoryStore();
@@ -133,7 +135,8 @@ describe("x402 base provider", () => {
       amount: "5000",
       asset: "0x036CbD53842c5426634e7929541eC2318f3dCF7e",
     });
-    expect(decoded.extensions.bazaar.description.startsWith("Use this when")).toBe(true);
+    expect(decoded.extensions.bazaar.description.length).toBeLessThanOrEqual(500);
+    expect(decoded.extensions.bazaar.description.startsWith("Agent Assurance")).toBe(true);
     expect(decoded.extensions.bazaar.schema.$schema).toBe("https://json-schema.org/draft/2020-12/schema");
     expect(decoded.resource.serviceName).toBe("Agent Assurance");
 

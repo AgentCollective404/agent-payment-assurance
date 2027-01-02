@@ -72,12 +72,15 @@ import type { ReceiveOnlyNwc } from "./payments/nwc-client.js";
 import { MockProvider, type PaymentProvider } from "./payments/provider.js";
 import { parseAuthorizationHeader, parsePaymentSignatureHeader } from "./payments/x402.js";
 import {
+  bazaarExtension,
   decodePaymentSignature,
   httpFacilitator,
   paymentRequiredHeader,
   USDC,
+  VERIFY_DISCOVERY_DESCRIPTION,
   type Facilitator,
 } from "./payments/x402-base.js";
+import { cdpFacilitatorAuth } from "./payments/cdp-auth.js";
 import { claimNonce, finishNonce, inspectPaymentPayload } from "./payments/x402-guard.js";
 import { TERMINAL_DECLINES, terminalDecline, utcMonth } from "./payments/x402-readiness.js";
 import { openApiDocument } from "./openapi.js";
@@ -638,6 +641,10 @@ export async function buildApp(input: BuildInput): Promise<FastifyInstance> {
   });
 
   app.post("/v1/verify", limit(config), async (request, reply) => {
+    if (config.x402.enabled && !headerString(request.headers["payment-signature"])) {
+      await settleX402(request, reply, "/v1/verify");
+      return;
+    }
     const body = parseBody(urlBody, request.body);
     assertPublicHttpUrl(body.url);
     const requestHash = hashRequestBody({ url: body.url, tier: "advanced" });
@@ -870,9 +877,8 @@ export async function buildApp(input: BuildInput): Promise<FastifyInstance> {
     reply: FastifyReply,
     resourcePath: string,
   ): Promise<boolean> {
-    const description =
-      "Use this when you are about to pay an unknown HTTP 402, x402, or L402 API and need a signed verification of one response.";
-    const resourceUrl = `${config.publicBaseUrl ?? "https://agent-payment-assurance.apps.grok.bot"}${resourcePath.startsWith("/") ? "" : "/"}${resourcePath}`;
+    const description = VERIFY_DISCOVERY_DESCRIPTION;
+    const origin = config.publicBaseUrl ?? "https://agent-payment-assurance.apps.grok.bot";
     const header = paymentRequiredHeader({
       settings: {
         enabled: true,
@@ -882,9 +888,10 @@ export async function buildApp(input: BuildInput): Promise<FastifyInstance> {
         verifyPriceUsd: config.x402.verifyPriceUsd,
         diagnosticsPriceUsd: config.x402.diagnosticsPriceUsd,
       },
-      resourceUrl: `${config.publicBaseUrl ?? "https://agent-payment-assurance.apps.grok.bot"}/v1/verify`,
+      resourceUrl: `${origin}/v1/verify`,
       priceUsd: config.x402.verifyPriceUsd,
       description,
+      iconUrl: `${origin}/icon.png`,
     });
     if (await realMoneyBlocked()) {
       reply.code(503).send({ error: "Real payments are stopped. Free tools stay available.", charged: false });
@@ -961,12 +968,36 @@ export async function buildApp(input: BuildInput): Promise<FastifyInstance> {
         assetTransferMethod: "eip3009",
       },
     };
-    const facilitator = input.x402Facilitator ?? httpFacilitator(config.x402.facilitatorUrl);
+    const facilitator =
+      input.x402Facilitator ??
+      httpFacilitator(
+        config.x402.facilitatorUrl,
+        config.x402.facilitator === "cdp" && process.env.CDP_API_KEY_ID && process.env.CDP_API_KEY_SECRET
+          ? cdpFacilitatorAuth(process.env.CDP_API_KEY_ID, process.env.CDP_API_KEY_SECRET, config.x402.facilitatorUrl)
+          : undefined,
+      );
+    const discoveryPayload = (payload: unknown): unknown => {
+      if (!payload || typeof payload !== "object") return payload;
+      const record = payload as Record<string, unknown>;
+      return {
+        ...record,
+        resource: {
+          url: `${origin}/v1/verify`,
+          description,
+          mimeType: "application/json",
+          serviceName: "Agent Assurance",
+          tags: ["x402", "x402 preflight", "x402 endpoint check", "L402", "signed report"],
+          iconUrl: `${origin}/icon.png`,
+        },
+        extensions: bazaarExtension(description),
+      };
+    };
     let settledOk = Boolean(existingSettled);
     let keepClaim = false;
     try {
       if (!existingSettled) {
-        const verified = payload ? await facilitator.verify(payload, requirements) : { isValid: false };
+        const verified = payload ? await facilitator.verify(discoveryPayload(payload), requirements) : { isValid: false };
+        if (verified.bazaarStatus) request.log.info({ bazaar: verified.bazaarStatus }, "EXTENSION-RESPONSES bazaar status");
         const verifyDecline = terminalDecline(verified.invalidReason);
         if (verifyDecline) {
           reply.code(TERMINAL_DECLINES[verifyDecline]).send({
@@ -984,10 +1015,16 @@ export async function buildApp(input: BuildInput): Promise<FastifyInstance> {
       let settled = existingSettled
         ? { success: true, transaction: existingSettled.transaction ?? undefined, payer: existingSettled.payer ?? undefined }
         : pending
-          ? await facilitator.settle(payload, requirements)
-          : await facilitator.settle(payload, requirements);
+          ? await facilitator.settle(discoveryPayload(payload), requirements)
+          : await facilitator.settle(discoveryPayload(payload), requirements);
+      if (settled.bazaarStatus) {
+        request.log.info(
+          { bazaar: settled.bazaarStatus, rejectedReason: settled.bazaarRejectedReason ?? null },
+          "EXTENSION-RESPONSES bazaar status",
+        );
+      }
       if (!settled.success && settled.errorReason === "settlement_pending") {
-        settled = await facilitator.settle(payload, requirements);
+        settled = await facilitator.settle(discoveryPayload(payload), requirements);
       }
       if (!settled.success && settled.errorReason === "settlement_pending") {
         const receipt = settled.transaction && input.x402ReceiptLookup
